@@ -1,7 +1,17 @@
 extern crate gpui_kit as gpui;
 
+mod automation;
+mod console;
+mod device;
+mod diagnostics;
+mod history;
+mod integrations;
+mod mcp;
+mod monitor;
+mod service;
 mod tray;
 mod ui;
+mod widget;
 
 use gpui_kit::component::ThemeMode;
 use gpui_kit::*;
@@ -10,32 +20,69 @@ use tray::{Command, Tray};
 
 actions!(
     candysign,
-    [Quit, OpenPanel, OpenSettings, RefreshDemo, CloseWindow]
+    [Quit, OpenPanel, OpenSettings, Refresh, CloseWindow]
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DemoStatus {
-    Sample,
+enum Reading {
+    Current,
     Stale,
     Offline,
 }
 
 struct Desktop {
+    demo: bool,
+    live: monitor::Monitor,
     tray: Option<Tray>,
     /// The panel window, and whether it is the transient popup.
+    panel_opening: bool,
     panel: Option<(AnyWindowHandle, bool)>,
+    settings_opening: bool,
+    scene_request: Option<Instant>,
     settings: Option<AnyWindowHandle>,
+    widget: Option<AnyWindowHandle>,
+    widget_opening: bool,
     window_mode: bool,
     last_dismissed: Option<Instant>,
     language: Option<bool>,
     system_english: bool,
     appearance: Option<ThemeMode>,
-    status: DemoStatus,
+    status: Reading,
     alternate_sample: bool,
     selected_port: Option<usize>,
 }
 
 impl Desktop {
+    fn new(tray: Option<Tray>, window_mode: bool, demo: bool) -> Self {
+        Self {
+            demo,
+            live: monitor::Monitor::default(),
+            tray,
+            panel_opening: false,
+            panel: None,
+            settings_opening: false,
+            scene_request: None,
+            settings: None,
+            widget: None,
+            widget_opening: false,
+            window_mode,
+            last_dismissed: None,
+            language: None,
+            system_english: !sys_locale::get_locale()
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .starts_with("zh"),
+            appearance: None,
+            status: if demo {
+                Reading::Current
+            } else {
+                Reading::Stale
+            },
+            alternate_sample: false,
+            selected_port: None,
+        }
+    }
+
     fn is_english(&self) -> bool {
         self.language.unwrap_or(self.system_english)
     }
@@ -45,10 +92,18 @@ impl Desktop {
     }
 
     fn settings_title(&self) -> &'static str {
-        self.text("CandySign · 原型设置", "CandySign · Prototype settings")
+        self.text("CandySign · 控制中心", "CandySign · Control center")
     }
 
     fn watts(&self, port: usize) -> f64 {
+        if !self.demo {
+            return self
+                .live
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.ports.get(port))
+                .map_or(0., device::Port::watts);
+        }
         match port {
             1 if self.alternate_sample => 61.8,
             1 => 65.2,
@@ -58,24 +113,40 @@ impl Desktop {
     }
 
     fn total_watts(&self) -> f64 {
-        (0..5).map(|port| self.watts(port)).sum()
+        if self.demo {
+            (0..5).map(|p| self.watts(p)).sum()
+        } else {
+            self.live
+                .snapshot
+                .as_ref()
+                .map_or(0., device::Sample::total)
+        }
     }
 
     fn notify_status(&mut self, cx: &mut Context<Self>) {
         if let Some(tray) = &self.tray {
-            let power = if self.status == DemoStatus::Sample {
-                format!("{:.1} W", self.total_watts())
+            let power = if self.status == Reading::Current {
+                let n = self
+                    .live
+                    .prefs
+                    .tray_port
+                    .and_then(|i| self.live.facts.as_ref()?.ports.get(i));
+                if let Some(p) = n {
+                    format!("{} {} W", p.name, device::power(self.watts(p.index - 1)))
+                } else {
+                    format!("{} W", device::power(self.total_watts()))
+                }
             } else {
                 "— W".into()
             };
-            tray.update(&power, self.is_english());
+            tray.update(&power, self.is_english(), self.demo);
         }
         cx.notify();
     }
 
     fn refresh_demo(&mut self, cx: &mut Context<Self>) {
         self.alternate_sample = !self.alternate_sample;
-        self.status = DemoStatus::Sample;
+        self.status = Reading::Current;
         self.notify_status(cx);
     }
 
@@ -102,6 +173,9 @@ impl Desktop {
     }
 
     fn show_panel(desktop: &Entity<Self>, from_tray: bool, cx: &mut App) -> anyhow::Result<()> {
+        if desktop.read(cx).panel_opening {
+            return Ok(());
+        }
         if let Some((panel, _)) = desktop.read(cx).panel
             && cx.windows().contains(&panel)
         {
@@ -122,11 +196,11 @@ impl Desktop {
             bounds
         };
         let state = desktop.clone();
-        let (panel, _) = gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: (!popup).then(|| TitlebarOptions {
-                    title: Some("CandySign · GPUI Kit Prototype".into()),
+                    title: Some("CandySign".into()),
                     ..Default::default()
                 }),
                 kind: if popup {
@@ -136,19 +210,42 @@ impl Desktop {
                 },
                 is_resizable: !popup,
                 window_min_size: Some(size(px(380.), px(460.))),
-                app_id: Some("com.candysign.desktop.prototype".into()),
+                app_id: Some("com.candysign.desktop".into()),
                 ..Default::default()
             },
             cx,
-            |window, cx| cx.new(|cx| ui::Panel::new(state, popup, window, cx)),
-        )?;
-        desktop.update(cx, |desktop, _| desktop.panel = Some((panel, popup)));
-        cx.activate(true);
-        eprintln!("prototype: panel opened (popup={popup})");
+            move |window, cx| cx.new(|cx| ui::Panel::new(state, popup, window, cx)),
+        );
+        desktop.update(cx, |d, _| d.panel_opening = true);
+        let owner = desktop.clone();
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            owner.update(cx, |d, cx| {
+                d.panel_opening = false;
+                match opened {
+                    Ok((handle, _)) => {
+                        d.panel = Some((handle, popup));
+                        cx.activate(true);
+                    }
+                    Err(e) => eprintln!("Cannot open panel: {e}"),
+                }
+            });
+        })
+        .detach();
         Ok(())
     }
 
     fn show_settings(desktop: &Entity<Self>, cx: &mut App) -> anyhow::Result<()> {
+        Self::show_console(desktop, false, cx)
+    }
+    fn show_console(desktop: &Entity<Self>, scenes: bool, cx: &mut App) -> anyhow::Result<()> {
+        desktop.update(cx, |d, cx| {
+            d.scene_request = scenes.then(Instant::now);
+            cx.notify();
+        });
+        if desktop.read(cx).settings_opening {
+            return Ok(());
+        }
         if let Some(settings) = desktop.read(cx).settings
             && cx.windows().contains(&settings)
         {
@@ -159,28 +256,50 @@ impl Desktop {
             return Ok(());
         }
         let title = desktop.read(cx).settings_title();
+        let demo = desktop.read(cx).demo;
         let state = desktop.clone();
-        let (settings, _) = gpui_kit::open_window(
+        let opening = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(480.), px(450.)),
+                    if demo {
+                        size(px(480.), px(450.))
+                    } else {
+                        size(px(920.), px(710.))
+                    },
                     cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     ..Default::default()
                 }),
-                window_min_size: Some(size(px(460.), px(420.))),
-                app_id: Some("com.candysign.desktop.prototype".into()),
+                window_min_size: Some(if demo {
+                    size(px(460.), px(420.))
+                } else {
+                    size(px(660.), px(470.))
+                }),
+                app_id: Some("com.candysign.desktop".into()),
                 ..Default::default()
             },
             cx,
             |window, cx| cx.new(|cx| ui::Settings::new(state, window, cx)),
-        )?;
-        desktop.update(cx, |desktop, _| desktop.settings = Some(settings));
-        cx.activate(true);
-        eprintln!("prototype: settings opened");
+        );
+        desktop.update(cx, |d, _| d.settings_opening = true);
+        let owner = desktop.clone();
+        cx.spawn(async move |cx| {
+            let opened = opening.await;
+            owner.update(cx, |d, cx| {
+                d.settings_opening = false;
+                match opened {
+                    Ok((handle, _)) => {
+                        d.settings = Some(handle);
+                        cx.activate(true);
+                    }
+                    Err(e) => eprintln!("Cannot open settings: {e}"),
+                }
+            });
+        })
+        .detach();
         Ok(())
     }
 }
@@ -189,23 +308,31 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "CandySign GPUI Kit prototype (demo data only)\n\n--window   Keep a normal window instead of a transient macOS panel\n--no-tray  Run without a tray icon; closing the last window quits"
+            "CandySign Desktop\n\n--demo    Offline samples only (no credentials or network)\n--window   Keep a normal window instead of a transient macOS panel\n--no-tray  Run without a tray icon; closing the last window quits\n--widget   Open the compact desktop widget\n--status-json   Print the latest timestamped sample for system shortcuts\n--power    Print latest power in watts if fresh"
         );
         return Ok(());
     }
+    if args.len() == 1 && matches!(args[0].as_str(), "--status-json" | "--power") {
+        return history::shortcut(args[0] == "--power");
+    }
+    let widget = args.iter().any(|arg| arg == "--widget");
     for arg in &args {
         anyhow::ensure!(
-            matches!(arg.as_str(), "--window" | "--no-tray"),
-            "Unknown option: {arg}"
+            matches!(
+                arg.as_str(),
+                "--window" | "--no-tray" | "--demo" | "--widget"
+            ),
+            "Unknown or incompatible option"
         );
     }
+    let demo = args.iter().any(|a| a == "--demo");
     let no_tray = args.iter().any(|arg| arg == "--no-tray");
     // Windows/Linux start with a normal, taskbar-accessible window, including desktops without SNI.
     let window_mode =
         !cfg!(target_os = "macos") || no_tray || args.iter().any(|arg| arg == "--window");
 
     let app = gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::Explicit);
     // macOS Dock icon click, e.g. with `--window` after its panel was closed.
     app.on_reopen(|cx| cx.dispatch_action(&OpenPanel));
@@ -218,7 +345,7 @@ fn main() -> anyhow::Result<()> {
             match Tray::new(sender) {
                 Ok(tray) => Some(tray),
                 Err(error) => {
-                    eprintln!("prototype: tray unavailable, using a normal window: {error}");
+                    eprintln!("CandySign: tray unavailable, using a normal window: {error}");
                     None
                 }
             }
@@ -228,25 +355,15 @@ fn main() -> anyhow::Result<()> {
         if has_tray && !window_mode {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         }
-        let desktop = cx.new(|_| Desktop {
-            tray,
-            panel: None,
-            settings: None,
-            window_mode: window_mode || !has_tray,
-            last_dismissed: None,
-            language: None,
-            system_english: !sys_locale::get_locale()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .starts_with("zh"),
-            appearance: None,
-            status: DemoStatus::Sample,
-            alternate_sample: false,
-            selected_port: None,
-        });
+        let desktop = cx.new(|_| Desktop::new(tray, window_mode || !has_tray, demo));
+        if !demo {
+            Desktop::monitor(&desktop, cx)
+        }
         desktop.update(cx, |desktop, cx| desktop.notify_status(cx));
-        if let Err(error) = Desktop::show_panel(&desktop, false, cx) {
-            eprintln!("prototype: cannot open panel: {error}");
+        if widget {
+            Desktop::show_widget(&desktop, cx);
+        } else if let Err(error) = Desktop::show_panel(&desktop, false, cx) {
+            eprintln!("CandySign: cannot open panel: {error}");
             cx.quit();
         }
 
@@ -257,24 +374,24 @@ fn main() -> anyhow::Result<()> {
         cx.bind_keys([
             KeyBinding::new(quit_key, Quit, None),
             KeyBinding::new(settings_key, OpenSettings, None),
-            KeyBinding::new(refresh_key, RefreshDemo, None),
+            KeyBinding::new(refresh_key, Refresh, None),
             KeyBinding::new("escape", CloseWindow, None),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let settings_desktop = desktop.clone();
         cx.on_action(move |_: &OpenSettings, cx| {
             if let Err(error) = Desktop::show_settings(&settings_desktop, cx) {
-                eprintln!("prototype: cannot open settings: {error}");
+                eprintln!("CandySign: cannot open settings: {error}");
             }
         });
         let refresh_desktop = desktop.clone();
-        cx.on_action(move |_: &RefreshDemo, cx| {
-            refresh_desktop.update(cx, |desktop, cx| desktop.refresh_demo(cx));
+        cx.on_action(move |_: &Refresh, cx| {
+            refresh_desktop.update(cx, |desktop, cx| desktop.refresh(cx));
         });
         let panel_desktop = desktop.clone();
         cx.on_action(move |_: &OpenPanel, cx| {
             if let Err(error) = Desktop::show_panel(&panel_desktop, false, cx) {
-                eprintln!("prototype: cannot open panel: {error}");
+                eprintln!("CandySign: cannot open panel: {error}");
             }
         });
         // Linux can successfully register an SNI service without any tray host being present.
@@ -300,13 +417,13 @@ fn main() -> anyhow::Result<()> {
                         }
                     };
                     if let Err(error) = result {
-                        eprintln!("prototype: {error}");
+                        eprintln!("CandySign: {error}");
                     }
                 });
             }
         })
         .detach();
     });
-    eprintln!("prototype: exited normally");
+    eprintln!("CandySign: exited normally");
     Ok(())
 }

@@ -1,6 +1,5 @@
-// Operate: extend CandySign's compact native panel, not a new dashboard identity.
-// Demo values are always labeled; this prototype never connects to a charger.
-use crate::{CloseWindow, DemoStatus, Desktop};
+// Only the explicit offline demo has synthetic readings.
+use crate::{CloseWindow, Desktop, Reading};
 use gpui_kit::component::{
     ActiveTheme, ElementExt, Icon, IconName, Selectable, Sizable, StyledExt, Theme, ThemeMode,
     button::{Button, ButtonGroup, ButtonVariants},
@@ -55,7 +54,6 @@ impl Panel {
                         desktop.last_dismissed = Some(Instant::now())
                     });
                     window.remove_window();
-                    eprintln!("prototype: popup dismissed on blur");
                 }
             }));
         }
@@ -98,34 +96,113 @@ impl Render for Panel {
         } else {
             600
         });
-        let status = match desktop.status {
-            DemoStatus::Sample => text("演示数据", "Demo data"),
-            DemoStatus::Stale => text("演示 · 已过期", "Demo · Stale"),
-            DemoStatus::Offline => text("演示 · 离线", "Demo · Offline"),
+        let live = &desktop.live;
+        let en = desktop.is_english();
+        let snap = live.snapshot.as_ref();
+        let facts = live.facts.as_ref();
+        let have_data = desktop.demo || snap.is_some();
+        let status = if desktop.demo {
+            match desktop.status {
+                Reading::Current => text("演示数据", "Demo data"),
+                Reading::Stale => text("演示 · 已过期", "Demo · Stale"),
+                Reading::Offline => text("演示 · 离线", "Demo · Offline"),
+            }
+        } else {
+            desktop.connection_status()
+        };
+        let title = if desktop.demo {
+            text("小电拼 2838", "CoCan 2838")
+        } else {
+            live.profile()
+                .map(|p| p.name.as_str())
+                .or_else(|| {
+                    facts.map(|f| {
+                        if en {
+                            f.friendly_name_en.as_str()
+                        } else {
+                            f.friendly_name_zh.as_deref().unwrap_or(&f.friendly_name_en)
+                        }
+                    })
+                })
+                .unwrap_or("CandySign")
+        }
+        .to_owned();
+        let subtitle = if desktop.demo {
+            "CandySign · GPUI Kit".into()
+        } else {
+            snap.map(|s| {
+                format!(
+                    "{} · {}",
+                    text("上次读取", "Last read"),
+                    crate::console::stamp(s.time)
+                )
+            })
+            .unwrap_or_else(|| text("设备管理", "Device manager").into())
         };
         let total = desktop.total_watts();
+        let budget = if desktop.demo {
+            160
+        } else {
+            facts.map_or(0, |f| f.max_power_budget)
+        };
         let selected = desktop.selected_port;
-        let retained = desktop.status != DemoStatus::Sample;
+        let retained = desktop.status != Reading::Current;
+        let count = if desktop.demo {
+            2
+        } else {
+            snap.map_or(0, |s| s.ports.iter().filter(|p| p.charging).count())
+        };
+        let summary = if !have_data {
+            status.into()
+        } else if retained {
+            text("上次读数 · 非实时", "Last reading · Not live").to_owned()
+        } else if en {
+            format!("{count} ports charging")
+        } else {
+            format!("{count} 个端口充电中")
+        };
         let tnum = FontFeatures(vec![("tnum".into(), 1)].into());
         let panel = cx.entity().downgrade();
         let mut ports = div().v_flex();
-        for (index, name) in ["A", "C1", "C2", "C3", "C4"].into_iter().enumerate() {
+        let n = if desktop.demo {
+            5
+        } else {
+            snap.map_or(0, |s| s.ports.len())
+        };
+        for index in 0..n {
+            let port = snap.map(|s| &s.ports[index]);
+            let name = facts
+                .map(|f| f.ports[index].name.clone())
+                .unwrap_or_else(|| ["A", "C1", "C2", "C3", "C4"][index].to_string());
             let watts = desktop.watts(index);
-            let connected = (1..=3).contains(&index);
-            let charging = (1..=2).contains(&index);
-            let device = match index {
-                1 => "MacBook Pro",
-                2 => "iPhone",
-                3 => text("已连接设备", "Connected device"),
-                _ => text("未连接", "Disconnected"),
+            let connected = port.map_or((1..=3).contains(&index), |p| p.connected);
+            let charging = port.map_or((1..=2).contains(&index), |p| p.charging);
+            let device = port
+                .map(|p| p.name(en))
+                .unwrap_or(match index {
+                    1 => "MacBook Pro",
+                    2 => "iPhone",
+                    3 => text("已连接设备", "Connected device"),
+                    _ => text("未连接", "Disconnected"),
+                })
+                .to_owned();
+            let device = match live
+                .profile()
+                .and_then(|p| p.aliases.get(index))
+                .filter(|v| !v.is_empty())
+            {
+                Some(alias) => format!("{alias} · {device}"),
+                None => device,
             };
-            let state = if charging {
-                text("充电中", "Charging")
-            } else if connected {
-                text("已连接 · 未充电", "Connected · Not charging")
-            } else {
-                text("端口空闲", "Port idle")
-            };
+            let state = port.map(|p| p.status(en)).unwrap_or_else(|| {
+                if charging {
+                    text("充电中", "Charging")
+                } else if connected {
+                    text("已连接 · 未充电", "Connected · Not charging")
+                } else {
+                    text("端口空闲", "Port idle")
+                }
+            });
             let mut row = div().v_flex().border_b_1().border_color(border).child(
                 Button::new(("port", index))
                     .ghost()
@@ -153,7 +230,7 @@ impl Render for Panel {
                                 div()
                                     .font_features(tnum.clone())
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{watts:.1} W")),
+                                    .child(format!("{} W", crate::device::power(watts))),
                             )
                             .child(
                                 Icon::new(if selected == Some(index) {
@@ -176,7 +253,51 @@ impl Render for Panel {
                         });
                     })),
             );
-            if selected == Some(index) {
+            if selected == Some(index)
+                && let Some(p) = port
+            {
+                let points = live.recent[index].clone();
+                let mut detail = div()
+                    .v_flex()
+                    .pl_10()
+                    .pb_3()
+                    .gap_1()
+                    .text_xs()
+                    .child(format!(
+                        "{:.3} V · {:.3} A · {}",
+                        p.vout_mv / 1000.,
+                        p.iout_ma / 1000.,
+                        p.fc_protocol.as_deref().unwrap_or("—")
+                    ))
+                    .child(format!(
+                        "{} · {} W · {} mWh",
+                        p.die_temperature.as_deref().unwrap_or("—"),
+                        facts.unwrap().ports[index].power,
+                        p.session_charge_mwh
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    ));
+                if points.len() > 1 {
+                    let from = points[0].at;
+                    let until = points.last().unwrap().at;
+                    detail = detail
+                        .child(crate::console::plot(
+                            vec![(points, accent)],
+                            from,
+                            until,
+                            72.,
+                        ))
+                        .child(format!(
+                            "{} – {} · W",
+                            crate::console::stamp(from),
+                            crate::console::stamp(until)
+                        ));
+                } else {
+                    detail = detail.child(text("正在收集样本…", "Collecting samples…"));
+                }
+                row = row.child(detail);
+            }
+            if selected == Some(index) && desktop.demo {
                 let readings: Vec<_> = [0.78, 0.84, 0.91, 0.87, 0.96, 0.94, 1.0]
                     .into_iter()
                     .enumerate()
@@ -260,17 +381,8 @@ impl Render for Panel {
                             .v_flex()
                             .flex_1()
                             .gap_1()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(text("小电拼 2838", "CoCan 2838")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child("CandySign · GPUI Kit"),
-                            ),
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_xs().text_color(muted).child(subtitle)),
                     )
                     .child(div().text_xs().child(status)),
             )
@@ -302,87 +414,74 @@ impl Render for Panel {
                                 })
                             })
                             .child(
-                                div()
-                                    .v_flex()
-                                    .py_2()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .items_baseline()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .h_flex()
-                                                    .items_baseline()
-                                                    .gap_1()
-                                                    .font_features(tnum)
-                                                    .child(
-                                                        div()
-                                                            .text_3xl()
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .child(format!("{total:.1}")),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_lg()
-                                                            .text_color(muted)
-                                                            .child("W"),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .when(!retained, |this| this.text_color(muted))
-                                                    .child(if retained {
-                                                        text(
-                                                            "上次读数 · 非实时",
-                                                            "Last reading · Not live",
-                                                        )
-                                                    } else {
-                                                        text("2 个端口充电中", "2 ports charging")
-                                                    }),
-                                            ),
-                                    )
-                                    .child(
-                                        Progress::new("power")
-                                            .value((total / 160. * 100.) as f32)
-                                            .color(accent)
-                                            .xsmall()
-                                            .accessibility_label(text(
-                                                "演示输出相对于额定容量",
-                                                "Demo output relative to rated capacity",
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .h_flex()
-                                            .justify_between()
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(text("额定总功率 160 W", "160 W total capacity"))
-                                            .when(retained, |this| {
-                                                this.child(text(
-                                                    "2 个端口曾充电",
-                                                    "2 ports were charging",
-                                                ))
-                                            }),
-                                    ),
+                                div().v_flex().py_2().gap_2().child(
+                                    div()
+                                        .h_flex()
+                                        .items_baseline()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .h_flex()
+                                                .items_baseline()
+                                                .gap_1()
+                                                .font_features(tnum)
+                                                .child(
+                                                    div()
+                                                        .text_3xl()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child(if have_data {
+                                                            crate::device::power(total)
+                                                        } else {
+                                                            "—".into()
+                                                        }),
+                                                )
+                                                .child(
+                                                    div().text_lg().text_color(muted).child("W"),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .when(!retained, |this| this.text_color(muted))
+                                                .child(summary),
+                                        ),
+                                ),
                             )
-                            .when(desktop.status != DemoStatus::Sample, |this| {
-                                this.child(div().text_sm().child(
-                                    if desktop.status == DemoStatus::Offline {
-                                        text(
-                                            "模拟离线，保留上次读数。",
-                                            "Simulated offline. Last readings retained.",
-                                        )
-                                    } else {
-                                        text(
-                                            "模拟数据过期，保留上次读数。",
-                                            "Simulated stale data. Last readings retained.",
-                                        )
-                                    },
-                                ))
+                            .when(have_data, |this| {
+                                this.child(
+                                    Progress::new("power")
+                                        .value((total / f64::from(budget.max(1)) * 100.).min(100.)
+                                            as f32)
+                                        .color(accent)
+                                        .xsmall()
+                                        .accessibility_label(text(
+                                            "额定容量占比",
+                                            "Percent of rated power",
+                                        )),
+                                )
+                                .child(
+                                    div().text_xs().text_color(muted).child(format!(
+                                        "{} {budget} W",
+                                        text("额定总功率", "Rated capacity")
+                                    )),
+                                )
+                            })
+                            .when(retained, |this| {
+                                this.child(div().text_sm().child(if desktop.demo {
+                                    text(
+                                        "模拟状态，保留上次读数。",
+                                        "Simulated state. Last readings retained.",
+                                    )
+                                    .to_owned()
+                                } else if !live.failure.is_empty() {
+                                    live.failure.clone()
+                                } else if !have_data && live.pending == 0 {
+                                    live.note.clone()
+                                } else if !have_data {
+                                    text("正在连接…", "Connecting…").to_owned()
+                                } else {
+                                    text("读数已过期", "Stale readings").to_owned()
+                                }))
                             })
                             .child(ports)
                             .child(
@@ -391,8 +490,20 @@ impl Render for Panel {
                                     .justify_between()
                                     .text_xs()
                                     .text_color(muted)
-                                    .child(text("温控优先 · 示例", "Temperature priority · Demo"))
-                                    .child("CP-02S"),
+                                    .child(if desktop.demo {
+                                        text("温控优先 · 示例", "Temperature priority · Demo")
+                                    } else {
+                                        match snap.and_then(|s| s.temperature) {
+                                            Some(0) => text("功率优先", "Power priority"),
+                                            Some(1) => text("温度优先", "Temperature priority"),
+                                            _ => "—",
+                                        }
+                                    })
+                                    .child(if desktop.demo {
+                                        "CP-02S".into()
+                                    } else {
+                                        facts.map(|f| f.product_family.clone()).unwrap_or_default()
+                                    }),
                             ),
                     ),
             )
@@ -409,22 +520,42 @@ impl Render for Panel {
                             .ghost()
                             .small()
                             .icon(IconName::RotateCw)
-                            .label(text("刷新演示", "Refresh demo"))
+                            .label(if desktop.demo {
+                                text("刷新演示", "Refresh demo")
+                            } else if live.pending != 0 {
+                                text("正在读取", "Working…")
+                            } else {
+                                text("刷新", "Refresh")
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.desktop
-                                    .update(cx, |desktop, cx| desktop.refresh_demo(cx))
+                                this.desktop.update(cx, |desktop, cx| desktop.refresh(cx))
                             })),
                     )
+                    .when(!desktop.demo && live.facts.is_some(), |r| {
+                        r.child(
+                            Button::new("quick-scenes")
+                                .ghost()
+                                .small()
+                                .label(text("场景", "Scenes"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = Desktop::show_console(&this.desktop, true, cx);
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         Button::new("settings")
                             .ghost()
                             .small()
                             .icon(IconName::Settings)
-                            .label(text("设置", "Settings"))
+                            .label(if desktop.demo {
+                                text("设置", "Settings")
+                            } else {
+                                text("控制中心", "Control center")
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Err(error) = Desktop::show_settings(&this.desktop, cx) {
-                                    eprintln!("prototype: {error}");
+                                    eprintln!("CandySign: {error}");
                                 }
                             })),
                     )
@@ -440,6 +571,7 @@ impl Render for Panel {
 }
 
 pub struct Settings {
+    console: Option<Entity<crate::console::Console>>,
     desktop: Entity<Desktop>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -453,7 +585,10 @@ impl Settings {
             cx.observe(&desktop, |_, _, cx| cx.notify()),
             follow_system_appearance(&desktop, window, cx),
         ];
+        let console = (!desktop.read(cx).demo)
+            .then(|| cx.new(|cx| crate::console::Console::new(desktop.clone(), window, cx)));
         Self {
+            console,
             desktop,
             focus,
             _subscriptions: subscriptions,
@@ -463,6 +598,13 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(console) = &self.console {
+            return div()
+                .size_full()
+                .track_focus(&self.focus)
+                .on_action(|_: &CloseWindow, window, _| window.remove_window())
+                .child(console.clone());
+        }
         let desktop = self.desktop.read(cx);
         let text = |zh, en| desktop.text(zh, en);
         let muted = cx.theme().muted_foreground;
@@ -517,9 +659,9 @@ impl Render for Settings {
         }
         let mut states = ButtonGroup::new("status-options").small();
         for (index, (label, status)) in [
-            (text("示例读数", "Sample"), DemoStatus::Sample),
-            (text("已过期", "Stale"), DemoStatus::Stale),
-            (text("离线", "Offline"), DemoStatus::Offline),
+            (text("示例读数", "Sample"), Reading::Current),
+            (text("已过期", "Stale"), Reading::Stale),
+            (text("离线", "Offline"), Reading::Offline),
         ]
         .into_iter()
         .enumerate()
@@ -537,31 +679,74 @@ impl Render for Settings {
                     })),
             );
         }
-        div().v_flex().size_full().p_5().gap_4()
+        div()
+            .v_flex()
+            .size_full()
+            .p_5()
+            .gap_4()
             .track_focus(&self.focus)
-            .bg(cx.theme().background).text_color(cx.theme().foreground).text_sm()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(text("原型设置", "Prototype settings")))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text("演示设置", "Demo settings")),
+            )
             .child(div().text_xs().text_color(muted).child(text(
                 "所有读数均为演示，未连接设备。设置仅影响本次运行。",
                 "Demo readings only. No device connected. Settings apply only to this session.",
             )))
-            .child(div().v_flex().gap_2().child(text("外观", "Appearance")).child(appearances))
-            .child(div().v_flex().gap_2().child(text("语言", "Language")).child(languages))
-            .child(div().v_flex().gap_2().child(text("演示连接状态", "Simulated connection state")).child(states))
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(text("外观", "Appearance"))
+                    .child(appearances),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(text("语言", "Language"))
+                    .child(languages),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(text("演示连接状态", "Simulated connection state"))
+                    .child(states),
+            )
             .child(div().text_xs().text_color(muted).child(text(
-                "真实 MCP 连接、安全凭据存储与休眠恢复将在后续核心移植阶段接入。",
-                "Live MCP, secure credential storage and sleep/wake monitoring are not implemented yet.",
+                "退出演示并以默认模式启动，即可在控制中心连接设备。",
+                "Restart without --demo to connect a device in Control center.",
             )))
             .child(div().flex_1())
-            .child(div().h_flex().justify_end().gap_2()
-                .child(Button::new("open-panel").small().label(text("打开面板", "Open panel"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Err(error) = Desktop::show_panel(&this.desktop, false, cx) {
-                            eprintln!("prototype: {error}");
-                        }
-                    })))
-                .child(Button::new("done").small().primary().label(text("完成", "Done"))
-                    .on_click(|_, window, _| window.remove_window())))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("open-panel")
+                            .small()
+                            .label(text("打开面板", "Open panel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Err(error) = Desktop::show_panel(&this.desktop, false, cx) {
+                                    eprintln!("CandySign: {error}");
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("done")
+                            .small()
+                            .primary()
+                            .label(text("完成", "Done"))
+                            .on_click(|_, window, _| window.remove_window()),
+                    ),
+            )
     }
 }

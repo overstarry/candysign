@@ -112,22 +112,28 @@ impl Tray {
         })
     }
 
-    pub fn update(&self, power: &str, english: bool) {
+    pub fn update(&self, power: &str, english: bool, is_demo: bool) {
         let (open, settings, quit, demo) = if english {
             ("Open panel", "Settings…", "Quit", "Demo")
         } else {
             ("打开面板", "设置…", "退出", "演示")
         };
+        let title = if is_demo {
+            format!("{demo} {power}")
+        } else {
+            power.to_owned()
+        };
         self.open.set_text(open);
-        self.settings.set_text(settings);
+        self.settings.set_text(match (is_demo, english) {
+            (true, _) => settings,
+            (false, true) => "Control center…",
+            (false, false) => "控制中心…",
+        });
         self.quit.set_text(quit);
         #[cfg(target_os = "macos")]
-        self.icon.set_title(Some(format!("{demo} {power}")));
-        if let Err(error) = self
-            .icon
-            .set_tooltip(Some(format!("CandySign · {demo} · {power}")))
-        {
-            eprintln!("prototype: cannot update tray tooltip: {error}");
+        self.icon.set_title(Some(title.clone()));
+        if let Err(error) = self.icon.set_tooltip(Some(format!("CandySign · {title}"))) {
+            eprintln!("CandySign: cannot update tray tooltip: {error}");
         }
     }
 }

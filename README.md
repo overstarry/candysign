@@ -1,42 +1,55 @@
 # CandySign
 
-小电拼充电监控的跨平台桌面原型，使用 Rust + GPUI Kit，面向 macOS、Windows 和 Linux。
+小电拼充电器桌面客户端。菜单栏或托盘显示整机或指定端口的功率，控制中心提供供电、记录、诊断、状态屏、事件与连接设置。主程序使用 Rust、[GPUI](https://github.com/zed-industries/gpui) 和 [GPUI Kit](https://github.com/longbridge/gpui-kit)。
 
-**当前仅使用演示数据，尚未接入真实 MCP，不会读取或修改设备。** Swift 实现及其测试、构建和实机探测流程已移除；真实连接、安全凭据存储、定时采集和睡眠恢复尚未移植到 Rust。
+## 开始使用
 
-## 运行
-
-安装 stable Rust 工具链；macOS 需要包含 SDK 的 Xcode。Windows/Linux 的依赖与平台差异见 [`desktop/README.md`](desktop/README.md)。当前仅在 Apple Silicon macOS 验证，Windows/Linux 待实机验证。
+在仓库根目录运行。Rust 版本由 [rust-toolchain.toml](rust-toolchain.toml) 固定，首次构建需访问 GitHub 和 Cargo 软件源。平台依赖与构建检查见 [开发说明](desktop/README.md)。
 
 ```sh
 cargo run --locked --manifest-path desktop/Cargo.toml
 ```
 
-可通过 `-- --window` 使用普通窗口，通过 `-- --no-tray` 禁用托盘。
+1. 打开面板的「控制中心 → 连接与偏好」，粘贴设备专属 HTTPS MCP 地址，点击「验证并保存」。该地址相当于访问凭据，请勿贴入截图、命令行或问题单。
+2. 应用先读取设备资料与状态，成功后将地址保存到系统凭据库。下次启动自动读取。应用不会自动导入 Codex 配置。
+3. 在「端口总览」查看读数。打开「供电控制」或「状态屏」可预览操作及其影响。手动操作需要确认，自动执行需要在规则页单独授权。
 
-## 当前功能
+| 阶段 | 能力 |
+| --- | --- |
+| P0 监控 | 8 个只读工具、端口与总功率、连接和充电状态、自动刷新、断线提示、休眠恢复 |
+| P1 控制 | 10 个写工具、批量开关、5 种策略、2 种温控、功率配额草案、亮度与待机设置 |
+| P2 历史 | 本地 SQLite、会话与电量、定时录制、前后对比、设备样本、CSV / JSON 导出 |
+| P3 诊断 | PD、线材、快充协议、信号与温度、事件记录、可选系统通知和夜间免打扰 |
+| P4 场景与多设备 | 五套场景预设、自定义组合、四种规则触发条件、逐步执行记录、设备切换与端口别名 |
+| P5 扩展 | 局域网 JSON 和 Prometheus、MQTT v5 只读遥测、系统快捷指令命令、桌面悬浮组件 |
 
-- 托盘入口、五端口总览、端口详情和合成演示曲线。
-- 手动刷新在两组演示读数间切换；支持模拟过期与离线状态。
-- 简体中文／English、跟随系统／浅色／深色外观；设置仅影响本次运行。
-- 刷新、设置与退出快捷键；macOS 使用菜单栏浮层，Windows/Linux 使用普通窗口。
+功率配额 0 W 会关闭对应端口。关口会中断供电，调整策略或配额可能触发重新协商。MCP 没有提供当前全局策略、端口开关和临时配额的直接查询，界面会区分「已受理」「已读回确认」和「结果未知」。写请求不会自动重发。
 
-## 结构
+## 场景和规则
 
-- `desktop/`：Rust + GPUI Kit 桌面原型及 Cargo 配置。
-- `.github/workflows/desktop.yml`：三平台格式、Clippy、构建与命令行检查。
-- `Resources/`：保留的应用图标及生成提示词，当前未接入 Rust 安装包。
-- `DESIGN.md`、`VALIDATION.md`：旧版设计与验证的历史记录，不代表当前原型的能力。
+1. 从菜单栏进入「场景」，预览日常办公、夜间静音、笔电优先、小家电或桌面简洁。也可以在「供电控制」和「状态屏」的确认页点击「加入场景草稿」，调整顺序后命名保存。
+2. 在「自动化规则」选择本地时间、设备接入、持续低功率或协议变化。默认只记录事件、提醒或建议场景，需要系统弹窗时在「事件与通知」启用通知。
+3. 如需无人值守执行，在指定规则上点击「授权自动执行」，核对全部步骤及影响，再确认单次会话授权。每次只授权一条规则。控制中心顶部可以撤销，已下发的操作仍可能生效。
+4. 每个场景按序执行。中途停止后，在「事件与通知」查看逐步结果，在「场景」重新预览尚未下发的步骤。不会自动回滚或重试结果未知的写入。
 
-## 开发检查
+「连接与偏好」可继续添加设备、切换设备和设置端口别名。仅当前设备采样和触发规则，切换、断线、休眠、修改设备档案或退出会撤销自动执行授权。
 
-```sh
-cargo fmt --manifest-path desktop/Cargo.toml --check
-cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
-cargo build --locked --manifest-path desktop/Cargo.toml
-cargo run --locked --manifest-path desktop/Cargo.toml -- --help
-```
+## 扩展与组件
 
-## 应用图标
+在「扩展与组件」输入设备的私网 IPv4 读取本地指标，或订阅已有的 MQTT 遥测流。两种来源都只用于独立查看，未混入 MCP 历史或自动化。支持的数据格式、验证条件与限制见 [扩展说明](desktop/README.md#扩展与组件)。
 
-`Resources/AppIcon-v1.png` 为生成的透明原图，完整提示词保存在同目录的 `AppIcon-v1.prompt.txt`。保留 `AppIcon-v1.icns`；需要重新导出各尺寸时运行 `bash scripts/build-icon.sh`（仅 macOS）。
+## 运行选项
+
+- `-- --demo` 仅使用演示面板和模拟读数，不访问设备、系统凭据库或历史库。
+- `-- --window` 在 macOS 使用普通窗口。Windows 和 Linux 默认使用普通窗口。
+- `-- --no-tray` 禁用托盘，关闭最后一个窗口后退出。
+- `-- --widget` 启动桌面悬浮组件。程序已打开时，在「扩展与组件」中点击「打开悬浮组件」可复用当前采样。
+- `-- --power` 返回最近 75 秒内采样的总功率，`-- --status-json` 返回带时间戳和时效标识的完整端口读数。两个命令均直接退出，可用于系统快捷指令。
+
+macOS 使用 `⌘R` 刷新、`⌘,` 打开控制中心、`⌘Q` 退出。Windows/Linux 使用对应的 Ctrl 组合键。
+
+## macOS 本地打包
+
+安装包含 SDK 的 Xcode 后执行 `bash scripts/build-macos.sh`，生成 `dist/CandySign Desktop.app`。已有同名应用时会另加时间戳。脚本使用本地临时签名，未做公证或发布。图标源文件和提示词保留在 [Resources](Resources/)。
+
+当前本地验证平台为 Apple Silicon macOS。Windows/Linux 的构建和实机行为仍需验证。[DESIGN.md](DESIGN.md) 与 [VALIDATION.md](VALIDATION.md) 保留的是旧 Swift 版记录。
