@@ -3,9 +3,9 @@ name: GPUI Desktop
 on:
   push:
     branches: [master]
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "rust-toolchain.toml", "scripts/build-macos.sh", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "rust-toolchain.toml", "scripts/build-macos.sh", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -30,9 +30,8 @@ jobs:
         working-directory: desktop
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install repository toolchain
+        run: rustup toolchain install --no-self-update
       - name: Install Linux dependencies
         if: runner.os == 'Linux'
         run: |
@@ -42,6 +41,7 @@ jobs:
             libvulkan1 vulkan-validationlayers
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --features ui-tests
       - run: cargo build --locked
       - name: Check CLI without opening a window
         run: cargo run --locked -- --help

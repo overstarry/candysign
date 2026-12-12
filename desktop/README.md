@@ -1,18 +1,24 @@
-# CandySign Desktop · GPUI Kit 原型
+# CandySign Desktop
 
-Rust 桌面交互原型，使用 [GPUI Kit](https://github.com/longbridge/gpui-kit) 0.9.0，是仓库中唯一保留的应用实现。旧 Swift 实现及其构建流程已移除。
+运行方式和首次连接见 [项目首页](../README.md)。桌面端使用 [独立 GPUI 仓库](https://github.com/zed-industries/gpui) 发布的 `gpui 0.3.0`。为了使用已迁移的组件和平台层，Cargo 固定到 [GPUI Kit e4017e99](https://github.com/longbridge/gpui-kit/blob/e4017e99e9bf629be9122f70dd29906b9c702b71/Cargo.toml)。保留 `Cargo.lock`，更新 Kit 时同时检查原生平台的依赖树和窗口测试。
 
-**所有功率、设备和曲线均为合成演示数据。此原型没有网络请求，也不会读取或修改真实设备。**
+## 构建与检查
 
-## 运行
-
-安装当前 stable Rust 工具链。在仓库根目录执行：
+从 `desktop/` 执行。需要 rustup、Git 和系统开发工具。首次运行将使用仓库指定的 Rust 1.100.1，不修改其他项目的默认工具链。
 
 ```sh
-cargo run --locked --manifest-path desktop/Cargo.toml
+rustup toolchain install --no-self-update
+cargo tree --locked -i gpui
+cargo fmt --check
+cargo clippy --locked --all-targets --features ui-tests -- -D warnings
+cargo test --locked --features ui-tests
+cargo build --locked
+cargo run --locked -- --help
 ```
 
-macOS 需要包含 SDK 的 Xcode；Windows 使用 MSVC Rust 工具链和 Visual Studio C++ Build Tools。Linux 需要可用的图形会话及 GPU/Vulkan 驱动；Ubuntu 24.04 的构建依赖可安装：
+- macOS 需要 Xcode 和 SDK。执行 `bash ../scripts/build-macos.sh` 打包本机架构的应用，检查 Info.plist、签名和命令行入口。
+- Windows 使用 MSVC Rust 工具链和 Visual Studio C++ Build Tools。
+- Linux 需要图形会话、GPU/Vulkan 驱动和 Secret Service。托盘使用 StatusNotifierItem，在没有托盘宿主的环境可加 `--no-tray`。Linux 默认关闭最后一个窗口即退出。Ubuntu 24.04 可安装以下构建依赖。
 
 ```sh
 sudo apt-get update
@@ -21,49 +27,56 @@ sudo apt-get install -y gcc g++ clang pkg-config libfontconfig-dev libwayland-de
   libvulkan1 vulkan-validationlayers
 ```
 
-可选参数放在 Cargo 的 `--` 后面：
+## 数据流与约束
 
-```sh
-cargo run --locked --manifest-path desktop/Cargo.toml -- --window
-cargo run --locked --manifest-path desktop/Cargo.toml -- --no-tray
-```
+- `main.rs`、`tray.rs`、`ui.rs` 处理窗口、托盘、面板与隔离的演示模式。`console.rs` 和 `console/` 处理十个页面、输入校验和操作确认。
+- `monitor.rs` 调度刷新并维护读数时效。窗口打开时目标间隔 10 秒，后台、离线或定时录制时 30 秒。请求串行处理，忙时跳过自动轮询。休眠时停采，唤醒后重新识别并刷新。75 秒以上的旧读数禁止用于控制。
+- `service.rs` 在后台线程处理网络、凭据库与 SQLite。地址只写到系统凭据库，保存失败时保留原连接。macOS 使用钥匙串，Windows 使用凭据管理器，Linux 使用 Secret Service。快速采样更新端口和充电位图，约每分钟更新温控、屏幕和 PD，约每五分钟重读设备身份。手动刷新执行完整读取。
+- `mcp.rs` 处理 HTTPS、JSON-RPC、SSE、会话及分页工具发现。关闭重定向和传输层自动重试。会话失效时只重放读调用。验证失败、设备切换、负载或可读配置变化、确认过期时取消写入。写入后重新读取，通讯异常保留结果未知状态。
+- `device.rs` 定义从 1 开始的端口、位图、设备上限和操作参数。端口按设备返回的序号排序，0 W 代表关口，非零配额至少 18 W，校验单口上限及总预算。CP-02S 支持额外屏显选项。
+- `history.rs` 按设备序列号的 SHA-256 摘要划分数据。应用数据目录中的 `history.sqlite3` 存储偏好、端口规格、时序样本和事件，默认持续保留。数据文件及 `exports/` 下的导出均为本机明文，导出完成后界面提示完整路径。导出只包含所选时段和设备的采样字段，不包含地址和原始序列号。
+- `diagnostics.rs` 根据设备实际报告的 PD、PPS、EPR、线材和电池字段生成提示。系统通知默认关闭，同一提示 30 分钟内只发送一次，可设置本地时间 23 点至次日 7 点免打扰。
 
-- `--window`：macOS 也使用普通窗口，不随失焦关闭；Windows/Linux 默认如此。
-- `--no-tray`：不创建托盘，关闭最后一个窗口后退出，适合没有托盘宿主的桌面环境。
-- `--help`：查看参数。
+## MCP 覆盖
 
-## 已实现
+| 功能 | 工具 |
+| --- | --- |
+| 识别设备 | `get_machine_facts`、`get_device_info` |
+| 采集端口 | `get_port_details`、`get_charging_status`、`get_port_pd_status`、`get_port_stats` |
+| 读取配置 | `get_temperature_mode`、`get_display_config` |
+| 充电策略与温控 | `set_charging_strategy`、`set_usba_charging_mode`、`set_temperature_mode` |
+| 供电控制 | `turn_on_port`、`turn_off_port`、`set_port_power_allocation` |
+| 屏幕与报时 | `set_display_intensity`、`set_status_display_mode`、`set_idle_display`、`set_hourly_chime` |
 
-- 五端口总览；区分未连接、已连接未充电和充电中；一次展开一个端口，显示电气参数和明确标注的合成曲线。
-- 面板精简重复说明，功率使用等宽数字和次级单位；过期/离线直接在总功率旁标注“上次读数 · 非实时”。曲线标注功率范围及样本 1–7，不伪造真实时间范围。
-- 刷新演示在两组样本间切换，同时更新托盘读数。
-- 设置窗口单实例，语言、外观和演示状态使用分段选择。语言默认跟随启动时的系统语言，也可显式选择简体中文/English；非中文系统回退英文。
-- 过期与离线保留旧读数并提示；托盘显示 `— W`，不冒充实时数据。
-- macOS 菜单栏显示演示总功率；点击普通窗口的关闭按钮或按 Escape 后，可从菜单栏重新打开紧凑浮层。浮层按实际排版高度适配内容，不按语言或连接状态累加猜测高度；点击外部关闭，屏幕空间不足时正文可滚动，底部操作保留。
-- Windows/Linux 使用普通任务栏窗口；托盘图标及提示、右键菜单提供打开、设置与退出入口。Linux 使用 StatusNotifierItem，不依赖 GTK 托盘。
-- 刷新、设置、退出快捷键：macOS 为 `Command-R`、`Command-,`、`Command-Q`，Windows/Linux 为对应的 `Ctrl` 组合；Escape 关闭当前窗口。
+## 读数口径
 
-Windows 关闭窗口后继续保留托盘进程。Linux 可能没有 SNI 宿主，即使注册托盘成功也不一定显示图标，因此默认打开普通窗口，关闭最后一个窗口即退出。GNOME 等环境可使用 `--no-tray`；本阶段不承诺所有 Linux 桌面都有托盘入口。
+- 输出功率由 mV × mA ÷ 1,000,000 得到。连接、充电、端口通断分开处理。持续低功率提示要求先观察到充电，且连续 5 分钟低于 1 W，不据此推断电池已满。
+- 设备内存样本缺少时间戳，只按序号画图。本机采样用 Unix 秒记时，界面展示本地时间。电量按连续同负载样本做梯形积分，离线、休眠、重启、换设备、换负载和超时均断开。区间采用左闭右开，只计入完整落在区间内的采样间隔。费用按输出侧 Wh 估算，未计电源转换损耗。
+- 可选择近 1 小时、24 小时、7 天、30 天并回看前一段，图表按时间桶显示均值，峰值基于原始样本。会话列表最多显示 40 段，事件最多显示 80 条。
+- 定时录制提供 10、30、60 分钟。最近一次录制的区间快捷入口和最近一次操作对比保留在本次运行中，原始采样持续写入本地库。操作对比使用写前复核样本及至少 3 分钟后的首个有效读数。两次读数的差异也可能受负载影响。
 
-## 验证与范围
+## 验证边界
 
-本地验证环境：Apple Silicon macOS。Windows/Linux 已提供对应的平台分支及三系统 CI 构建配置，**尚未在这两个系统上实际构建或运行验证**，不是已发布的三平台版本。
+默认测试使用回环模拟服务、临时 SQLite 和 GPUI 测试窗口。只读真机测试 `mcp::live_reads` 默认跳过，单独启用时通过标准输入接收私有地址。不得把地址写入测试夹具、参数、日志或截图。模拟写入只能验证请求、确认和错误处理，无法证明硬件实际执行。CI 配置覆盖三个操作系统，本地实测平台为 Apple Silicon macOS。
 
-```sh
-cargo fmt --manifest-path desktop/Cargo.toml --check
-cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets -- -D warnings
-cargo build --locked --manifest-path desktop/Cargo.toml
-cargo run --locked --manifest-path desktop/Cargo.toml -- --help
-```
+## 多设备、场景和权限
 
-原生交互检查：刷新后总功率 83.6 → 80.2 W；重复打开设置和在设置中重复按设置快捷键不创建第二个窗口；关闭后可重开；切换语言和外观同步到面板；过期/离线时托盘隐藏实时功率；浮层展开/收起和外部点击；无托盘模式关闭最后一个窗口退出。
+- `automation.rs` 定义预设、动作列表、设备档案及规则判定。每台设备独立设置名称、端口别名、场景和规则。自定义场景包含 1–16 步。保存规则时复制动作，移除源场景不会隐式修改已有规则。
+- 设备档案按 PSN 摘要保存在应用数据目录的 `devices.json`。文件采用临时文件替换，保存时加锁并校验旧版本，防止另一进程覆盖较新配置。现有 SQLite 表结构不变，旧凭据可继续使用。新增连接写入以摘要区分的系统凭据条目。设备地址不进入档案，名称与别名请勿包含访问令牌。
+- 仅监控当前设备，切换时先从凭据库取出目标地址，校验设备身份并取得读数后再切换。新连接失败则保留原连接。切换、断线、睡眠和修改档案会撤销自动执行权限。更改规则或重新启动后需要重新授权。
+- 每日时间按系统本地时区和实际采样分钟匹配，错过不补执行。规则需要连续有效采样，持续低功率要求同一设备曾在该端口充电且连续 5 分钟低于 1 W。规则在本次监控期间各自冷却 30 分钟。应用关闭时不运行。
+- 操作按顺序逐项校验。写前检查身份、负载、读数时效和授权，写后检查可读状态。无法直接查询的操作只记录受理情况。日志写入失败、结果未知、拒绝、读回异常或负载更换会停止后续步骤。恢复仅重新预览未发送的步骤，已发出但结果未知的步骤需要人工核对。
 
-以下尚未移植：真实 MCP/JSON-RPC/SSE、只读工具白名单、安全凭据存储、定时采集、真实历史分段、睡眠/唤醒、持久化偏好和安装包/签名。设置仅影响本次进程。
+## 扩展与组件
 
-## 结构
+接口定义参照厂商的 [MQTT、Telemetry 与本地指标参考](https://thecandysign.com/cocan/zh/mqtt/reference/)。`integrations.rs` 的只读任务与设备写入通道相互独立。可在没有 MCP 读数时单独查看。一次只运行一个附加数据源，停止、切换设备或休眠会断开。结果显示接收时间和源端口 ID，避免把零起始的指标编号当作 MCP 端口序号。
 
-- `src/main.rs`：演示状态、窗口生命周期、快捷键、托盘事件分发。
-- `src/ui.rs`：GPUI Kit 面板、端口展开、曲线和设置。
-- `src/tray.rs`：原生托盘、菜单事件和 macOS 浮层定位。
+| 入口 | 行为及限制 |
+| --- | --- |
+| JSON | 输入私网 IPv4 和可选端口，每 3 秒抓取 `/metrics.json`。预期 `ports` 数组，按 mV、mA 读取 `voltage_mv/current_ma`、`vout_mv/iout_ma` 或 `voltage/current`。具体固件字段需实机确认。 |
+| Prometheus | 同一输入方式抓取 `/metrics`。按 `id` 配对 `ionbridge_port_voltage` 和 `ionbridge_port_current`，缺项和非有限值会中止。HTTP 仅在可信局域网使用，禁用代理和重定向。 |
+| MQTT v5 | 使用 `mqtts://主机:8883/PSN` 和可选用户密码。仅私网 IPv4 或回环地址允许匿名 `mqtt://`。订阅 `device/<psn>/telemetry/+` 的非保留消息，解析 Protobuf `TelemetryData` 中的历史样本和功率分配。只展示历史数组末条数据与配额，不把历史数据称为实时输出。 |
+| 桌面组件 | `widget.rs` 创建 GPUI 悬浮窗口。展示当前设备总功率、各口功率、时间和连接状态。与控制中心共享采样，过期隐藏功率。 |
+| 快捷指令 | 在 macOS 控制中心复制命令，粘贴到快捷指令的「运行 Shell 脚本」。`--power` 输出瓦数，过期返回非零退出码。`--status-json` 返回本地最后一组完整样本，包含 `unix_seconds`、`fresh`、`watts` 和 `ports`。只读 SQLite，不连接设备。 |
 
-下一阶段在 Rust 中接入真实 MCP，并落实只读工具白名单与安全凭据存储等约束；旧客户端可从 Git 历史查阅。本次不建立尚无真实调用方的核心抽象。
+MQTT 需要已经有权限订阅的 Broker 和正在推送的遥测流。客户端不发送开启遥测、切换 Broker 或控制供电的命令。没有有效数据时会提示验证失败。局域网、MQTT、设备切换及权限隔离均有本地测试，真实 Broker、设备本地端点及多台实体设备仍需单独验证。
