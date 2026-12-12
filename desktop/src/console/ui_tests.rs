@@ -7,10 +7,20 @@ use crate::{
 use gpui_kit::{AppContext, TestAppContext, base::Root, px, size, test::TestWindowExt};
 
 #[gpui_kit::test]
-fn console_review_and_cancel(cx: &mut TestAppContext) {
+fn console_review_and_cancel_zh(cx: &mut TestAppContext) {
+    console_review_and_cancel(cx, false);
+}
+
+#[gpui_kit::test]
+fn console_review_and_cancel_en(cx: &mut TestAppContext) {
+    console_review_and_cancel(cx, true);
+}
+
+fn console_review_and_cancel(cx: &mut TestAppContext, english: bool) {
     cx.update(gpui_kit::init);
     let state = cx.new(|_| {
         let mut d = Desktop::new(None, true, false);
+        d.language = Some(english);
         d.status = Reading::Current;
         d.live.configured = true;
         d.live.key = "test".into();
@@ -64,7 +74,7 @@ fn console_review_and_cancel(cx: &mut TestAppContext) {
             .rules
             .push(crate::automation::Rule {
                 trigger: crate::automation::Trigger::Daily(1380),
-                scene: Some(crate::automation::presets(facts, true, 1)[1].clone()),
+                scene: Some(crate::automation::presets(facts, english, 1)[1].clone()),
                 enabled: true,
             });
         d
@@ -87,7 +97,9 @@ fn console_review_and_cancel(cx: &mut TestAppContext) {
         window.click(("nav", 7usize), cx);
         window.click(("arm", 0usize), cx);
         assert!(state.read(cx).live.armed.is_none());
+        assert!(window.find("apply-scene").visible());
         window.click("cancel-scene", cx);
+        assert!(window.try_find("cancel-scene").is_none());
         assert!(state.read(cx).live.armed.is_none());
         window.click(("nav", 1usize), cx);
         window.click("action-Strategy(0)", cx);
@@ -125,6 +137,20 @@ fn console_review_and_cancel(cx: &mut TestAppContext) {
                 .unwrap_or_default()
                 .contains("test-secret")
         );
+        window.click(("nav", 7usize), cx);
+        window.click(("arm", 0usize), cx);
+    })
+    .unwrap();
+    // The minimum window cannot fit all step and load rows at once.
+    cx.simulate_window_resize(window.into(), size(px(660.), px(470.)));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("apply-scene").visible());
+        window.click("cancel-scene", cx);
+        assert!(window.try_find("cancel-scene").is_none());
+        assert!(state.read(cx).live.armed.is_none());
+        assert_eq!(state.read(cx).live.pending, 0);
     })
     .unwrap();
 }

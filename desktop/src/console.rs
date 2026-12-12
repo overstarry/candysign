@@ -717,10 +717,19 @@ impl Render for Console {
                 "Last reading · Not live",
             )))
         }
+        let mut review_footer = None;
         let content = match (self.page, &l.facts, &l.snapshot) {
             (Page::Settings, _, _) => self.settings(d, cx),
             (Page::Extensions, _, _) => self.extensions(l, en, cx),
-            (Page::Scenes | Page::Rules, Some(f), _) => self.automations(f, l, en, cx),
+            (Page::Scenes | Page::Rules, Some(f), _) => {
+                if let Some((job, index)) = &self.editor.review {
+                    let (details, footer) = self.review_scene(job, *index, f, l, en, cx);
+                    review_footer = Some(footer);
+                    details
+                } else {
+                    self.automations(f, l, en, cx)
+                }
+            }
             (Page::Events, _, _) => self.events(l, en, cx),
             (Page::History, Some(f), _) => self.history(f, l, en, cx),
             (Page::Overview, Some(f), Some(s)) => self.overview(f, l, s, en, cx),
@@ -735,6 +744,12 @@ impl Render for Console {
                     |this, _, cx| this.navigate(Page::Settings, cx),
                 )),
         };
+        // Keep the list's scroll offset separate from the review it opens.
+        let scroll_id = if review_footer.is_some() {
+            "review"
+        } else {
+            "content"
+        };
         div()
             .size_full()
             .h_flex()
@@ -743,14 +758,16 @@ impl Render for Console {
             .text_sm()
             .child(nav)
             .child(
-                shell.child(
-                    div()
-                        .id(("content", self.page as usize))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scrollbar()
-                        .child(content.pr_3().pb_4()),
-                ),
+                shell
+                    .child(
+                        div()
+                            .id((scroll_id, self.page as usize))
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(content.pr_3().pb_4()),
+                    )
+                    .children(review_footer),
             )
     }
 }

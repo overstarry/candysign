@@ -172,7 +172,7 @@ impl Console {
             rule,
         ));
     }
-    fn review_scene(
+    pub(super) fn review_scene(
         &self,
         job: &Run,
         index: Option<usize>,
@@ -180,7 +180,7 @@ impl Console {
         l: &Monitor,
         en: bool,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, Div) {
         let t = |z, e| tr(en, z, e);
         let valid = job.key == l.key
             && job.epoch == l.epoch()
@@ -221,11 +221,14 @@ impl Console {
                 format!("{} W", device::power(p.watts())),
             ));
         }
-        panel=panel.child(hint(cx,t("关口或分配 0 W 将中断供电。按序执行，每步重新校验。遇到异常立即停止，已执行的步骤保留。","Turning off or allocating 0 W interrupts power. Each step is rechecked. Stops on failure without rollback.")));
+        let mut footer = stack().flex_shrink_0().child(hint(cx, t(
+            "关口或分配 0 W 将中断供电。按序执行，每步重新校验。遇到异常立即停止，已执行的步骤保留。",
+            "Turning off or allocating 0 W interrupts power. Each step is rechecked. Stops on failure without rollback.",
+        )));
         if !valid {
-            panel = panel.child(heading(t("预览失效，请重新检查", "Expired. Review again.")));
+            footer = footer.child(heading(t("预览失效，请重新检查", "Expired. Review again.")));
         }
-        panel.child(
+        let footer = footer.child(
             row()
                 .child(btn(
                     cx,
@@ -291,13 +294,11 @@ impl Console {
                     .primary()
                     .disabled(!valid || l.pending > 0),
                 ),
-        )
+        );
+        (panel, footer)
     }
 
     pub(super) fn automations(&self, f: &Facts, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
-        if let Some((job, idx)) = &self.editor.review {
-            return self.review_scene(job, *idx, f, l, en, cx);
-        }
         let t = |z, e| tr(en, z, e);
         let e = &self.editor;
         let mut all = automation::presets(f, en, e.priority);
