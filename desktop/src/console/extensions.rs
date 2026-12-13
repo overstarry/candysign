@@ -1,4 +1,5 @@
 use super::*;
+use crate::design::well;
 use crate::integrations::Source;
 use zeroize::Zeroizing;
 
@@ -8,6 +9,7 @@ pub(super) struct Fields {
     user: Entity<InputState>,
     password: Entity<InputState>,
 }
+
 impl Fields {
     pub fn new(win: &mut Window, cx: &mut Context<Console>) -> Self {
         let mut field = |placeholder: &'static str, secret| {
@@ -25,14 +27,16 @@ impl Fields {
         }
     }
 }
+
 impl Console {
-    pub(super) fn extensions(&self, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn extensions(&self, p: &Palette, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
         let t = |z, e| tr(en, z, e);
         let f = &self.extensions;
         let feed = &l.feed;
+
         let mut http = row().child(
             div()
-                .w(px(186.))
+                .w(px(196.))
                 .child(Input::new(&f.ip).id("lan-ip").small()),
         );
         for (i, json) in [true, false].into_iter().enumerate() {
@@ -52,6 +56,7 @@ impl Console {
                 .disabled(feed.running()),
             );
         }
+
         let mqtt = btn(
             cx,
             "subscribe",
@@ -71,74 +76,198 @@ impl Console {
             },
         )
         .disabled(feed.running());
-        let mut body=stack()
-          .child(heading(t("独立遥测","Independent telemetry")))
-          .child(hint(cx,t("只读预览，不参与供电控制和历史统计。地址与凭据仅用于本次连接。","Read-only preview, separate from control and history. Credentials are used for this connection only.")))
-          .child(heading(t("局域网 IPv4 · 每 3 秒","LAN IPv4 · every 3s"))).child(http)
-          .child(heading(t("MQTT v5 · 电量与配额","MQTT v5 · history and allocation")))
-          .child(hint(cx,t("填写 mqtts://主机:端口/设备序列号，用户名与密码可选。明文 mqtt:// 只允许匿名私网。需要 Broker 已有遥测流。","Use mqtts://host:port/PSN with optional credentials. Plain MQTT requires anonymous private IPv4. Requires an existing stream.")))
-          .child(Input::new(&f.broker).id("broker").small())
-          .child(row().child(div().w(px(152.)).child(Input::new(&f.user).id("mqtt-user").small()))
-                .child(div().w(px(152.)).child(Input::new(&f.password).id("mqtt-secret").small())).child(mqtt));
-        if feed.running() {
-            body = body.child(
-                row()
-                    .child(btn(
-                        cx,
-                        "stop-feed",
-                        t("停止采集", "Stop"),
-                        |this, _, cx| {
-                            this.desktop.update(cx, |d, cx| {
-                                d.live.feed.stop();
-                                cx.notify();
-                            })
+
+        let mut telemetry_card = card(p)
+            .p(px(16.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(section_header(
+                        p,
+                        IconName::Radio,
+                        t("独立只读遥测", "Independent read-only telemetry"),
+                        Some(
+                            t(
+                                "仅做实时只读预览，不参与供电控制与本机历史统计；地址与凭据仅用于本次连接。",
+                                "Read-only preview, isolated from controls and local history. Credentials live in memory only.",
+                            )
+                            .into(),
+                        ),
+                    ))
+                    .child(status_pill(
+                        p,
+                        if feed.running() {
+                            if feed.data.is_some() {
+                                Tone::Ok
+                            } else {
+                                Tone::Warn
+                            }
+                        } else {
+                            Tone::Neutral
                         },
+                        if feed.running() {
+                            if feed.data.is_some() {
+                                t("采集中", "Streaming")
+                            } else {
+                                t("验证中", "Verifying")
+                            }
+                        } else {
+                            t("未运行", "Idle")
+                        },
+                        feed.running(),
+                    )),
+            )
+            .child(
+                well(p)
+                    .v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(heading(p, t("局域网 IPv4 · 每 3 秒轮询", "LAN IPv4 · every 3s")))
+                    .child(http),
+            )
+            .child(
+                well(p)
+                    .v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(heading(
+                        p,
+                        t("MQTT v5 · 电量与配额订阅", "MQTT v5 · telemetry & budget"),
                     ))
                     .child(hint(
-                        cx,
+                        p,
+                        t(
+                            "填写 mqtts://主机:端口/设备序列号，用户名密码可选。明文 mqtt:// 仅允许匿名私网。",
+                            "Use mqtts://host:port/PSN (optional auth). Plain mqtt:// requires anonymous private IPv4.",
+                        ),
+                    ))
+                    .child(Input::new(&f.broker).id("broker").small())
+                    .child(
+                        row()
+                            .child(div().w(px(160.)).child(Input::new(&f.user).id("mqtt-user").small()))
+                            .child(
+                                div()
+                                    .w(px(160.))
+                                    .child(Input::new(&f.password).id("mqtt-secret").small()),
+                            )
+                            .child(mqtt),
+                    ),
+            );
+
+        if feed.running() {
+            telemetry_card = telemetry_card.child(
+                row()
+                    .child(
+                        btn(
+                            cx,
+                            "stop-feed",
+                            t("停止采集", "Stop stream"),
+                            |this, _, cx| {
+                                this.desktop.update(cx, |d, cx| {
+                                    d.live.feed.stop();
+                                    cx.notify();
+                                })
+                            },
+                        )
+                        .icon(IconName::Square),
+                    )
+                    .child(hint(
+                        p,
                         if feed.data.is_some() {
-                            t("采集中", "Running")
+                            t("正在接收只读遥测流", "Receiving read-only stream")
                         } else {
-                            t("正在验证数据源…", "Verifying data…")
+                            t("正在验证数据源…", "Verifying data source…")
                         },
                     )),
             );
         }
+
         if !feed.error.is_empty() {
-            body = body.child(heading(feed.error.clone()));
+            telemetry_card = telemetry_card.child(banner(
+                p,
+                Tone::Danger,
+                IconName::CircleAlert,
+                feed.error.clone(),
+                None,
+            ));
         }
+
         if let Some(data) = &feed.data {
-            body = body.child(heading(format!(
-                "{} · {} · {}",
-                data.source,
-                stamp(data.at),
-                t("最近接收", "Last received")
-            )));
+            let mut feed_box = well(p).v_flex().p(px(12.)).gap(px(4.)).child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .pb(px(4.))
+                    .child(heading(
+                        p,
+                        format!("{} · {}", data.source, t("实时帧", "Live frame")),
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_features(tnum())
+                            .text_color(p.ink_muted)
+                            .child(stamp(data.at)),
+                    ),
+            );
             for (n, mv, ma) in &data.ports {
-                body = body.child(line(
-                    cx,
+                feed_box = feed_box.child(line(
+                    p,
                     format!("ID {n} · {:.3} V × {:.3} A", mv / 1000., ma / 1000.),
                     format!("{} W", device::power(mv * ma / 1e6)),
                 ));
             }
             if let Some((total, left)) = data.budget {
-                body = body.child(line(
-                    cx,
+                feed_box = feed_box.child(line(
+                    p,
                     t("预算 / 剩余", "Budget / remaining"),
                     format!("{total} / {left} W"),
                 ));
                 for (i, (cap, usage)) in data.caps.iter().enumerate() {
-                    body = body.child(line(
-                        cx,
+                    feed_box = feed_box.child(line(
+                        p,
                         format!("ID {i} · {}", t("配额 / 使用", "Cap / usage")),
                         format!("{cap} / {usage} W"),
                     ));
                 }
             }
+            telemetry_card = telemetry_card.child(feed_box);
         }
-        body=body.child(heading(t("桌面组件与系统快捷指令","Widget and system shortcuts")))
-            .child(row().child(btn(cx,"widget",t("打开悬浮组件","Open widget"),|this,_,cx|Desktop::show_widget(&this.desktop,cx))))
-            .child(hint(cx,t("在快捷指令的“运行 Shell 脚本”中粘贴命令。只读本机最后一份采样，超过 75 秒不返回单独瓦数。","Paste into Run Shell Script. Reads the last local sample. Power-only output expires after 75 seconds.")));
+
+        // Widget & Shortcuts Card
+        let mut shortcuts_card = card(p)
+            .p(px(16.))
+            .gap(px(12.))
+            .child(section_header(
+                p,
+                IconName::PictureInPicture2,
+                t("桌面悬浮组件与系统快捷指令", "Floating HUD & system shortcuts"),
+                Some(
+                    t(
+                        "在快捷指令的“运行 Shell 脚本”中粘贴命令。只读本机最后一份采样，超过 75 秒不返回单独瓦数。",
+                        "Paste into Shortcuts 'Run Shell Script'. Reads last local sample; power-only output expires after 75s.",
+                    )
+                    .into(),
+                ),
+            ))
+            .child(
+                row().child(
+                    btn(
+                        cx,
+                        "widget",
+                        t("打开悬浮组件", "Open floating widget"),
+                        |this, _, cx| Desktop::show_widget(&this.desktop, cx),
+                    )
+                    .primary()
+                    .icon(IconName::PictureInPicture2),
+                ),
+            );
+
         #[cfg(unix)]
         if let Ok(path) = std::env::current_exe() {
             let mut copies = row();
@@ -153,13 +282,33 @@ impl Console {
                     "'{}' {arg}",
                     path.to_string_lossy().replace('\'', "'\"'\"'")
                 );
-                copies = copies.child(btn(cx, ("shortcut", i), label, move |this, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                    this.note(cx, "已复制 / Copied");
-                }));
+                copies = copies.child(
+                    btn(cx, ("shortcut", i), label, move |this, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                        this.note(cx, "已复制 / Copied");
+                    })
+                    .icon(IconName::Copy),
+                );
             }
-            body = body.child(copies);
+            shortcuts_card = shortcuts_card.child(copies);
         }
-        body.child(hint(cx, "--power  ·  --status-json  ·  --widget"))
+
+        shortcuts_card = shortcuts_card.child(
+            div()
+                .h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    Icon::new(IconName::Terminal)
+                        .size(px(13.))
+                        .text_color(p.ink_muted),
+                )
+                .child(tag_pill(p, Tone::Neutral, "--power"))
+                .child(tag_pill(p, Tone::Neutral, "--status-json"))
+                .child(tag_pill(p, Tone::Neutral, "--widget")),
+        );
+
+        stack().child(telemetry_card).child(shortcuts_card)
     }
 }

@@ -2,6 +2,7 @@ extern crate gpui_kit as gpui;
 
 mod automation;
 mod console;
+mod design;
 mod device;
 mod diagnostics;
 mod history;
@@ -187,7 +188,7 @@ impl Desktop {
             return Ok(());
         }
         let popup = from_tray && !desktop.read(cx).window_mode;
-        let panel_size = size(px(400.), px(560.));
+        let panel_size = size(px(420.), px(610.));
         let bounds = Bounds::centered(None, panel_size, cx);
         #[cfg(target_os = "macos")]
         let bounds = if popup {
@@ -263,9 +264,9 @@ impl Desktop {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
                     if demo {
-                        size(px(480.), px(450.))
+                        size(px(500.), px(490.))
                     } else {
-                        size(px(920.), px(710.))
+                        size(px(980.), px(740.))
                     },
                     cx,
                 ))),
@@ -338,6 +339,7 @@ fn main() -> anyhow::Result<()> {
     app.on_reopen(|cx| cx.dispatch_action(&OpenPanel));
     app.run(move |cx| {
         gpui_kit::init(cx);
+        design::install_theme(cx);
         let (sender, receiver) = async_channel::unbounded();
         let tray = if no_tray {
             None

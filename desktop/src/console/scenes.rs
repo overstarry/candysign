@@ -1,8 +1,8 @@
 use super::*;
-use crate::{
-    automation::{self, Edit, Profile, Rule, Scene, Trigger},
-    service::Run,
-};
+use crate::automation::{self, Edit, Profile, Rule, Scene, Trigger};
+use crate::design::well;
+use crate::service::Run;
+
 pub(super) struct Editor {
     pub draft: Vec<Control>,
     pub review: Option<(Run, Option<usize>)>,
@@ -16,6 +16,7 @@ pub(super) struct Editor {
     selected: Option<Scene>,
     editing: Option<usize>,
 }
+
 impl Editor {
     pub fn new(win: &mut Window, cx: &mut Context<Console>) -> Self {
         Self {
@@ -32,6 +33,7 @@ impl Editor {
             editing: None,
         }
     }
+
     pub fn load_profile(
         &mut self,
         p: Profile,
@@ -44,7 +46,7 @@ impl Editor {
             self.priority = f
                 .ports
                 .iter()
-                .position(|p| p.name.starts_with('C'))
+                .position(|pt| pt.name.starts_with('C'))
                 .unwrap_or(0);
             self.aliases = (0..f.ports.len())
                 .map(|i| {
@@ -56,6 +58,7 @@ impl Editor {
                 .collect();
         }
     }
+
     fn load_rule(&mut self, i: usize, r: &Rule, win: &mut Window, cx: &mut Context<Console>) {
         self.editing = Some(i);
         self.selected = r.scene.clone();
@@ -73,6 +76,26 @@ impl Editor {
     }
 }
 
+fn step_pipeline(p: &Palette, steps: &[Control], f: &Facts, en: bool) -> Div {
+    let mut flow = div().h_flex().flex_wrap().items_center().gap(px(5.));
+    let mut first = true;
+    for step in steps {
+        if step.request(f).is_err() {
+            continue;
+        }
+        if !first {
+            flow = flow.child(
+                Icon::new(IconName::ArrowRight)
+                    .size(px(11.))
+                    .text_color(p.ink_muted),
+            );
+        }
+        flow = flow.child(tag_pill(p, Tone::Neutral, step.label(f, en)));
+        first = false;
+    }
+    flow
+}
+
 impl Console {
     fn edit_profile(&self, edit: Edit, cx: &mut Context<Self>) {
         let l = &self.desktop.read(cx).live;
@@ -82,78 +105,144 @@ impl Console {
             self.send(cx, Request::Edit(key, edit));
         }
     }
-    pub(super) fn devices(&self, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
+
+    pub(super) fn devices(&self, p: &Palette, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
         let t = |z, e| tr(en, z, e);
-        let mut content = stack().child(heading(t("已保存的充电器", "Saved chargers")));
+        let mut device_card = card(p).p(px(16.)).gap(px(12.)).child(section_header(
+            p,
+            IconName::Plug,
+            t("已保存的充电器", "Saved chargers"),
+            Some(
+                if l.book.devices.is_empty() {
+                    t(
+                        "在下方验证 HTTPS MCP 地址后添加第一台设备。",
+                        "Verify an HTTPS MCP endpoint below to add your first charger.",
+                    )
+                } else {
+                    t(
+                        "仅当前激活的设备持续采集并运行规则；切换前先验证连接并撤销自动授权。",
+                        "Only the active charger is monitored. Switching verifies target and revokes automation.",
+                    )
+                }
+                .into(),
+            ),
+        ));
+
         if l.book.devices.is_empty() {
-            return content.child(hint(
-                cx,
-                t(
-                    "验证地址后添加第一台设备。",
-                    "Verify a connection to add your first device.",
-                ),
-            ));
+            return device_card;
         }
+
         let mut devices = row();
-        for (i, (key, p)) in l.book.devices.iter().enumerate() {
+        for (i, (key, prof)) in l.book.devices.iter().enumerate() {
             let active = *key == l.key;
             let key = key.clone();
             devices = devices.child(
                 btn(
                     cx,
                     ("switch-device", i),
-                    p.name.clone(),
+                    prof.name.clone(),
                     move |this, _, cx| {
                         this.desktop.update(cx, |d, _| d.live.invalidate());
                         this.send(cx, Request::Switch(key.clone()));
                     },
                 )
+                .icon(if active {
+                    IconName::CircleCheck
+                } else {
+                    IconName::Plug
+                })
                 .selected(active)
                 .disabled(l.pending > 0 || (active && l.online())),
             );
         }
-        content=content.child(devices).child(hint(cx,t("仅当前设备采集和运行规则。切换前先验证新连接，切换时撤销自动执行授权。","Only the active charger is monitored. Switching verifies the target and revokes automation.")));
+        device_card = device_card.child(devices);
+
         if let Some(f) = &l.facts
             && l.profile().is_some()
         {
-            let mut names = row().child(
-                div()
-                    .w(px(200.))
-                    .child(Input::new(&self.editor.device).small().id("device-name")),
-            );
-            for (i, p) in f.ports.iter().enumerate() {
-                names = names.child(
+            let name_bar = div()
+                .h_flex()
+                .flex_wrap()
+                .items_end()
+                .gap(px(10.))
+                .w_full()
+                .child(
                     div()
-                        .w(px(88.))
-                        .child(p.name.clone())
+                        .v_flex()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .max_w(px(320.))
+                        .gap(px(4.))
+                        .child(hint(p, t("设备显示名称", "Charger display name")))
+                        .child(Input::new(&self.editor.device).small().id("device-name")),
+                )
+                .child(
+                    btn(
+                        cx,
+                        "save-alias",
+                        t("保存名称", "Save names"),
+                        |this, _, cx| {
+                            let name = this.editor.device.read(cx).value().trim().to_string();
+                            let aliases = this
+                                .editor
+                                .aliases
+                                .iter()
+                                .map(|a| a.read(cx).value().trim().to_string())
+                                .collect();
+                            this.edit_profile(Edit::Rename(name, aliases), cx);
+                        },
+                    )
+                    .disabled(l.pending > 0),
+                );
+
+            let mut port_aliases = div().h_flex().flex_wrap().gap(px(8.)).w_full();
+            for (i, spec) in f.ports.iter().enumerate() {
+                port_aliases = port_aliases.child(
+                    div()
+                        .v_flex()
+                        .flex_1()
+                        .min_w(px(88.))
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .h_flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .child(
+                                    div()
+                                        .w(px(6.))
+                                        .h(px(6.))
+                                        .rounded(px(999.))
+                                        .bg(p.port_color(i)),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.ink_secondary)
+                                        .child(spec.name.clone()),
+                                ),
+                        )
                         .child(Input::new(&self.editor.aliases[i]).small().id(("alias", i))),
                 );
             }
-            content = content
-                .child(heading(t("设备名称与端口别名", "Charger and port aliases")))
-                .child(names)
-                .child(
-                    row().child(
-                        btn(
-                            cx,
-                            "save-alias",
-                            t("保存名称", "Save names"),
-                            |this, _, cx| {
-                                let name = this.editor.device.read(cx).value().trim().to_string();
-                                let aliases = this
-                                    .editor
-                                    .aliases
-                                    .iter()
-                                    .map(|a| a.read(cx).value().trim().to_string())
-                                    .collect();
-                                this.edit_profile(Edit::Rename(name, aliases), cx);
-                            },
-                        )
-                        .disabled(l.pending > 0),
-                    ),
-                );
+
+            device_card = device_card.child(
+                div()
+                    .v_flex()
+                    .pt(px(12.))
+                    .border_t_1()
+                    .border_color(p.divider)
+                    .gap(px(10.))
+                    .child(heading(
+                        p,
+                        t("设备名称与端口别名", "Charger & port aliases"),
+                    ))
+                    .child(name_bar)
+                    .child(port_aliases),
+            );
         }
-        content
+        device_card
     }
 
     fn preview(&mut self, scene: Scene, rule: Option<usize>, cx: &mut Context<Self>) {
@@ -172,6 +261,7 @@ impl Console {
             rule,
         ));
     }
+
     pub(super) fn review_scene(
         &self,
         job: &Run,
@@ -181,55 +271,229 @@ impl Console {
         en: bool,
         cx: &Context<Self>,
     ) -> (Div, Div) {
+        let p = &Palette::of(cx);
         let t = |z, e| tr(en, z, e);
         let valid = job.key == l.key
             && job.epoch == l.epoch()
             && job.before.valid(now())
             && l.online()
             && job.scene.validate(f, &l.tools).is_ok();
-        let mut panel = stack().child(heading(format!(
-            "{} · {}",
-            if index.is_some() {
-                t("授权自动执行", "Authorize automation")
-            } else {
-                t("预览场景", "Review scene")
-            },
-            job.scene.name
-        )));
+
+        let mut header_card = card(p).p(px(16.)).gap(px(10.)).child(
+            div()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(10.))
+                .child(section_header(
+                    p,
+                    if index.is_some() {
+                        IconName::ShieldAlert
+                    } else {
+                        IconName::Layers
+                    },
+                    format!(
+                        "{} · {}",
+                        if index.is_some() {
+                            t("授权自动执行", "Authorize automation")
+                        } else {
+                            t("预览场景执行", "Review scene")
+                        },
+                        job.scene.name
+                    ),
+                    Some(format!("{} · {}", f.product_family, stamp(job.before.time)).into()),
+                ))
+                .child(status_pill(
+                    p,
+                    if valid { Tone::Warn } else { Tone::Danger },
+                    if valid {
+                        t("待确认", "Reviewing")
+                    } else {
+                        t("已失效", "Expired")
+                    },
+                    true,
+                )),
+        );
+
         if let Some(rule) = index.and_then(|i| l.profile()?.rules.get(i)) {
-            panel=panel.child(heading(rule.trigger.label(f,en))).child(hint(cx,t("触发时将无需再次确认。仅本次会话的这一条规则可自动执行，休眠、断线、改配置或切换设备后失效。","Runs without another prompt. Only this rule for this session. Sleep, disconnect, edits or device changes revoke access.")));
+            header_card = header_card.child(banner(
+                p,
+                Tone::Warn,
+                IconName::Clock,
+                rule.trigger.label(f, en),
+                Some(
+                    t(
+                        "触发时将无需再次弹窗确认。仅本次会话的这一条规则可自动执行，休眠、断线、改配置或切换设备后立即失效。",
+                        "Runs without re-prompting when triggered. Only this rule for this session; sleep, disconnect, edits, or switching devices revoke it.",
+                    )
+                    .into(),
+                ),
+            ));
         }
-        for (i, action) in job.scene.steps.iter().enumerate() {
+
+        // Steps card
+        let mut steps_card =
+            card(p)
+                .p(px(14.))
+                .gap(px(6.))
+                .child(div().pb(px(4.)).child(section_header(
+                    p,
+                    IconName::Play,
+                    t("将按序下发的步骤", "Steps to execute in order"),
+                    None,
+                )));
+        let mut step_num = 0usize;
+        for action in &job.scene.steps {
             if action.request(f).is_err() {
                 continue;
             }
-            panel = panel.child(line(
-                cx,
-                format!("{}. {}", i + 1, action.label(f, en)),
-                if action.readable() {
-                    t("核对读回", "Read back")
-                } else {
-                    t("仅确认受理", "Acceptance only")
-                },
-            ));
+            step_num += 1;
+            steps_card = steps_card.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .py(px(7.))
+                    .when(step_num > 1, |this| {
+                        this.border_t_1().border_color(p.divider)
+                    })
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap(px(9.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(20.))
+                                    .h(px(20.))
+                                    .rounded(px(999.))
+                                    .bg(p.brand_soft)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_features(tnum())
+                                    .text_color(p.brand_strong)
+                                    .child(step_num.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.ink)
+                                    .child(action.label(f, en)),
+                            ),
+                    )
+                    .child(tag_pill(
+                        p,
+                        if action.readable() {
+                            Tone::Ok
+                        } else {
+                            Tone::Neutral
+                        },
+                        if action.readable() {
+                            t("核对读回", "Read back")
+                        } else {
+                            t("仅确认受理", "Acceptance only")
+                        },
+                    )),
+            );
         }
-        panel = panel.child(heading(t("当前负载", "Current loads")));
-        for (i, p) in job.before.ports.iter().enumerate() {
-            panel = panel.child(line(
-                cx,
-                format!("{} · {}", l.port_name(f, i), p.name(en)),
-                format!("{} W", device::power(p.watts())),
-            ));
+
+        // Current loads card
+        let mut loads_card =
+            card(p)
+                .p(px(14.))
+                .gap(px(4.))
+                .child(div().pb(px(4.)).child(section_header(
+                    p,
+                    IconName::Zap,
+                    t("当前各端口负载", "Current port loads"),
+                    None,
+                )));
+        for (i, pt) in job.before.ports.iter().enumerate() {
+            loads_card = loads_card.child(
+                div()
+                    .h_flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(6.))
+                    .when(i > 0, |this| this.border_t_1().border_color(p.divider))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(port_badge(
+                                p,
+                                i,
+                                l.port_name(f, i),
+                                pt.charging,
+                                pt.connected,
+                            ))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if pt.connected { p.ink } else { p.ink_muted })
+                                    .child(pt.name(en).to_owned()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(tnum())
+                            .text_color(if pt.charging { p.brand } else { p.ink_muted })
+                            .child(format!("{} W", device::power(pt.watts()))),
+                    ),
+            );
         }
-        let mut footer = stack().flex_shrink_0().child(hint(cx, t(
-            "关口或分配 0 W 将中断供电。按序执行，每步重新校验。遇到异常立即停止，已执行的步骤保留。",
-            "Turning off or allocating 0 W interrupts power. Each step is rechecked. Stops on failure without rollback.",
-        )));
+
+        let panel = stack()
+            .child(header_card)
+            .child(steps_card)
+            .child(loads_card);
+
+        // Fixed footer pinned outside scroll container (tested at minimum 660x470 window size)
+        let mut footer = div()
+            .v_flex()
+            .flex_shrink_0()
+            .w_full()
+            .px(px(22.))
+            .py(px(12.))
+            .gap(px(8.))
+            .bg(p.surface)
+            .border_t_1()
+            .border_color(p.hairline)
+            .child(hint(
+                p,
+                t(
+                    "关口或分配 0 W 将中断供电。按序执行，每步重新校验；遇异常立即停止，已执行步骤保留。",
+                    "Turning off or allocating 0 W interrupts power. Rechecked per step; stops on error without rollback.",
+                ),
+            ));
+
         if !valid {
-            footer = footer.child(heading(t("预览失效，请重新检查", "Expired. Review again.")));
+            footer = footer.child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.danger)
+                    .child(t(
+                        "预览已失效，请取消并重新检查。",
+                        "Preview expired. Review again.",
+                    )),
+            );
         }
+
         let footer = footer.child(
-            row()
+            div()
+                .h_flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
                 .child(btn(
                     cx,
                     "cancel-scene",
@@ -263,7 +527,7 @@ impl Console {
                                 if let Some(i) = idx {
                                     if let Some(r) = m
                                         .profile()
-                                        .and_then(|p| p.rules.get(i))
+                                        .and_then(|pr| pr.rules.get(i))
                                         .filter(|r| {
                                             r.enabled && r.scene.as_ref() == Some(&job.scene)
                                         })
@@ -295,32 +559,52 @@ impl Console {
                     .disabled(!valid || l.pending > 0),
                 ),
         );
+
         (panel, footer)
     }
 
-    pub(super) fn automations(&self, f: &Facts, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn automations(
+        &self,
+        p: &Palette,
+        f: &Facts,
+        l: &Monitor,
+        en: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = |z, e| tr(en, z, e);
         let e = &self.editor;
         let mut all = automation::presets(f, en, e.priority);
         let count = all.len();
-        if let Some(p) = l.profile() {
-            all.extend(p.scenes.clone());
+        if let Some(prof) = l.profile() {
+            all.extend(prof.scenes.clone());
         }
         if self.page == Page::Rules {
-            return self.rules(&all, f, l, en, cx);
+            return self.rules(p, &all, f, l, en, cx);
         }
+
         let mut content = stack();
+
+        // Pending suggestions / unsent steps banners
         for (i, s) in [&l.remaining, &l.suggestion].into_iter().enumerate() {
             if let Some(scene) = s {
-                let s = scene.clone();
+                let sc = scene.clone();
                 let label = if i == 0 {
                     t("上次未下发的步骤", "Unsent steps")
                 } else {
-                    t("规则建议", "Suggested by rule")
+                    t("规则建议场景", "Suggested by rule")
                 };
-                content = content
-                    .child(heading(format!("{} · {}", label, s.name)))
-                    .child(hint(cx, s.summary(f, en)))
+                content = content.child(
+                    banner(
+                        p,
+                        if i == 0 { Tone::Warn } else { Tone::Info },
+                        if i == 0 {
+                            IconName::TriangleAlert
+                        } else {
+                            IconName::Sparkles
+                        },
+                        format!("{label} · {}", sc.name),
+                        Some(sc.summary(f, en).into()),
+                    )
                     .child(
                         row()
                             .child(
@@ -328,8 +612,9 @@ impl Console {
                                     cx,
                                     ("suggested", i),
                                     t("重新预览", "Review"),
-                                    move |this, _, cx| this.preview(s.clone(), None, cx),
+                                    move |this, _, cx| this.preview(sc.clone(), None, cx),
                                 )
+                                .primary()
                                 .disabled(!l.online() || l.pending > 0),
                             )
                             .child(btn(
@@ -346,28 +631,68 @@ impl Console {
                                     })
                                 },
                             )),
-                    );
+                    ),
+                );
             }
         }
-        let mut priority = row().child(hint(cx, t("笔电优先端口", "Laptop port")));
-        for (i, p) in f
+
+        // Laptop priority port bar
+        let mut priority_btns = row();
+        for (i, spec) in f
             .ports
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.name.starts_with('C'))
+            .filter(|(_, sp)| sp.name.starts_with('C'))
         {
-            priority = priority.child(
-                btn(cx, ("priority", i), p.name.clone(), move |this, _, _| {
+            priority_btns = priority_btns.child(
+                btn(cx, ("priority", i), spec.name.clone(), move |this, _, _| {
                     this.editor.priority = i
                 })
                 .selected(e.priority == i),
             );
         }
-        content = content.child(priority);
+
+        let mut presets_card = card(p)
+            .p(px(16.))
+            .gap(px(12.))
+            .child(
+                div()
+                    .h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(section_header(
+                        p,
+                        IconName::Layers,
+                        t("预设场景", "Built-in presets"),
+                        Some(
+                            t(
+                                "点击预览核对负载后安全下发，或追加到下方自定义草稿。",
+                                "Review live loads before running, or append steps into your custom draft.",
+                            )
+                            .into(),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(hint(p, t("笔电优先端口", "Laptop port")))
+                            .child(priority_btns),
+                    ),
+            );
+
+        let mut custom_scenes_card = card(p).p(px(16.)).gap(px(10.)).child(section_header(
+            p,
+            IconName::Sparkles,
+            t("我的场景", "My custom scenes"),
+            None,
+        ));
+        let mut has_custom = false;
+
         for (i, s) in all.into_iter().enumerate() {
-            if i == count {
-                content = content.child(heading(t("我的场景", "My scenes")));
-            }
             let ok = s.validate(f, &l.tools).is_ok();
             let preview = s.clone();
             let mut buttons = row().child(
@@ -377,6 +702,7 @@ impl Console {
                     t("预览", "Review"),
                     move |this, _, cx| this.preview(preview.clone(), None, cx),
                 )
+                .icon(IconName::Play)
                 .disabled(!ok || !l.online() || l.pending != 0),
             );
             let draft = s.steps.clone();
@@ -384,9 +710,10 @@ impl Console {
                 btn(
                     cx,
                     ("copy", i),
-                    t("追加到草稿", "Append to draft"),
+                    t("追加到草稿", "Append"),
                     move |this, _, _| this.editor.draft.extend(draft.clone()),
                 )
+                .icon(IconName::Plus)
                 .disabled(!ok || e.draft.len() + s.steps.len() > 16),
             );
             if i >= count {
@@ -400,49 +727,100 @@ impl Console {
                     .disabled(l.pending != 0),
                 );
             }
-            content = content.child(
-                div()
-                    .v_flex()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .pb_2()
-                    .gap_1()
-                    .child(
-                        row()
-                            .justify_between()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(s.name.clone()))
-                            .child(buttons),
-                    )
-                    .child(hint(cx, s.summary(f, en))),
-            );
-        }
-        content=content.child(heading(t("自定义场景","Custom scene"))).child(hint(cx,t("从供电控制或状态屏的确认页添加步骤，也可追加预设。已保存的规则保留自己的动作副本。","Add steps from Power or Display review, or append a preset. Saved rules keep a copy.")));
-        for (i, step) in e.draft.iter().enumerate() {
-            if step.request(f).is_ok() {
-                content = content.child(
-                    row()
-                        .child(format!("{}. {}", i + 1, step.label(f, en)))
+
+            let scene_row = well(p)
+                .v_flex()
+                .p(px(12.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
                         .child(
-                            btn(cx, ("up", i), "↑", move |this, _, _| {
-                                this.editor.draft.swap(i, i - 1)
-                            })
-                            .disabled(i == 0),
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.ink)
+                                .child(s.name.clone()),
                         )
-                        .child(btn(
-                            cx,
-                            ("remove-step", i),
-                            t("移除", "Remove"),
-                            move |this, _, _| {
-                                this.editor.draft.remove(i);
-                            },
-                        )),
-                );
+                        .child(buttons),
+                )
+                .child(step_pipeline(p, &s.steps, f, en));
+
+            if i < count {
+                presets_card = presets_card.child(scene_row);
+            } else {
+                has_custom = true;
+                custom_scenes_card = custom_scenes_card.child(scene_row);
             }
         }
-        content.child(
+
+        // Custom Scene Composer Card — promoted above presets whenever a draft is active
+        let mut composer = card(p).p(px(14.)).gap(px(10.)).child(section_header(
+            p,
+            IconName::Pencil,
+            t("自定义场景编排", "Compose custom scene"),
+            Some(
+                t(
+                    "可从供电控制/状态屏的确认页加入步骤，或直接追加预设。已保存规则持有独立副本。",
+                    "Add steps from Power/Display review or append presets. Saved rules keep their own copy.",
+                )
+                .into(),
+            ),
+        ));
+
+        if !e.draft.is_empty() {
+            let mut steps_well = well(p).v_flex().px(px(12.)).py(px(4.));
+            for (i, step) in e.draft.iter().enumerate() {
+                if step.request(f).is_ok() {
+                    steps_well = steps_well.child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .py(px(6.))
+                            .when(i > 0, |this| this.border_t_1().border_color(p.divider))
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(tag_pill(p, Tone::Brand, format!("{}", i + 1)))
+                                    .child(
+                                        div().text_sm().text_color(p.ink).child(step.label(f, en)),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .child(
+                                        btn(cx, ("up", i), "↑", move |this, _, _| {
+                                            this.editor.draft.swap(i, i - 1)
+                                        })
+                                        .disabled(i == 0),
+                                    )
+                                    .child(btn(
+                                        cx,
+                                        ("remove-step", i),
+                                        t("移除", "Remove"),
+                                        move |this, _, _| {
+                                            this.editor.draft.remove(i);
+                                        },
+                                    )),
+                            ),
+                    );
+                }
+            }
+            composer = composer.child(steps_well);
+        }
+
+        composer = composer.child(
             row()
                 .child(
-                    div().w(px(210.)).child(
+                    div().w(px(220.)).child(
                         Input::new(&e.name)
                             .id("scene-name")
                             .small()
@@ -462,6 +840,7 @@ impl Console {
                             this.edit_profile(Edit::SaveScene(scene), cx);
                         },
                     )
+                    .primary()
                     .disabled(e.draft.is_empty() || l.pending != 0),
                 )
                 .child(btn(
@@ -470,29 +849,77 @@ impl Console {
                     t("清空草稿", "Clear draft"),
                     |this, _, _| this.editor.draft.clear(),
                 )),
-        )
+        );
+
+        if !e.draft.is_empty() {
+            content = content.child(composer).child(presets_card);
+            if has_custom {
+                content = content.child(custom_scenes_card);
+            }
+            content
+        } else {
+            content = content.child(presets_card);
+            if has_custom {
+                content = content.child(custom_scenes_card);
+            }
+            content.child(composer)
+        }
     }
 
-    fn rules(&self, all: &[Scene], f: &Facts, l: &Monitor, en: bool, cx: &Context<Self>) -> Div {
+    fn rules(
+        &self,
+        p: &Palette,
+        all: &[Scene],
+        f: &Facts,
+        l: &Monitor,
+        en: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let t = |z, e| tr(en, z, e);
         let e = &self.editor;
-        let mut content=stack().child(hint(cx,t("默认仅提醒或建议场景。规则仅在应用运行、当前设备在线且采样连续时触发。每条规则冷却 30 分钟。","Alerts and suggestions by default. Requires continuous readings on the active charger. Cooldown 30 min.")));
-        if let Some(p) = l.profile() {
-            for (i, r) in p.rules.iter().enumerate() {
+
+        let mut content = stack().child(banner(
+            p,
+            Tone::Info,
+            IconName::ShieldCheck,
+            t(
+                "默认仅提醒或建议场景；每条规则冷却 30 分钟。",
+                "Alerts & suggestions by default. 30 min cooldown per rule.",
+            ),
+            Some(
+                t(
+                    "规则仅在应用运行、当前设备在线且采样连续时触发。",
+                    "Requires continuous readings on the currently active charger.",
+                )
+                .into(),
+            ),
+        ));
+
+        // Existing rules card
+        if let Some(prof) = l.profile()
+            && !prof.rules.is_empty()
+        {
+            let mut rules_card = card(p).p(px(16.)).gap(px(10.)).child(section_header(
+                p,
+                IconName::Clock,
+                t("已配置的规则", "Configured rules"),
+                None,
+            ));
+
+            for (i, r) in prof.rules.iter().enumerate() {
                 let armed = l.armed.as_ref().is_some_and(|(n, _)| *n == i);
-                let mode = if !r.enabled {
-                    t("已暂停", "Paused")
+                let (mode_label, mode_tone, dot) = if !r.enabled {
+                    (t("已暂停", "Paused"), Tone::Neutral, false)
                 } else if armed {
-                    t("自动执行", "Armed")
+                    (t("自动执行中", "Armed"), Tone::Warn, true)
                 } else if r.scene.is_some() {
-                    t("建议", "Suggest")
+                    (t("建议场景", "Suggest"), Tone::Info, false)
                 } else {
-                    t("仅提醒", "Notify")
+                    (t("仅提醒", "Notify"), Tone::Ok, false)
                 };
-                content = content.child(line(cx, r.trigger.label(f, en), mode));
+
                 let mut actions = row();
                 if let Some(s) = &r.scene {
-                    content = content.child(hint(cx, format!("{} · {}", s.name, s.summary(f, en))));
                     let scene = s.clone();
                     if !armed && r.enabled {
                         actions = actions.child(
@@ -502,6 +929,7 @@ impl Console {
                                 t("授权自动执行…", "Authorize…"),
                                 move |this, _, cx| this.preview(scene.clone(), Some(i), cx),
                             )
+                            .icon(IconName::ShieldAlert)
                             .disabled(
                                 !l.online() || l.pending != 0 || s.validate(f, &l.tools).is_err(),
                             ),
@@ -548,18 +976,47 @@ impl Console {
                         )
                         .disabled(l.pending > 0),
                     );
-                content = content.child(actions);
+
+                let mut rule_tile = well(p).v_flex().p(px(12.)).gap(px(8.)).child(
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if r.enabled { p.ink } else { p.ink_muted })
+                                .child(r.trigger.label(f, en)),
+                        )
+                        .child(status_pill(p, mode_tone, mode_label, dot)),
+                );
+
+                if let Some(s) = &r.scene {
+                    rule_tile = rule_tile.child(
+                        div()
+                            .h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(tag_pill(p, Tone::Brand, s.name.clone()))
+                            .child(step_pipeline(p, &s.steps, f, en)),
+                    );
+                }
+
+                rule_tile = rule_tile.child(actions);
+                rules_card = rules_card.child(rule_tile);
             }
+            content = content.child(rules_card);
         }
-        content = content.child(heading(if e.editing.is_some() {
-            t("编辑规则", "Edit rule")
-        } else {
-            t("新建规则", "New rule")
-        }));
+
+        // Structured Rule Builder Card
         let mut kind = row();
         for (i, name) in [
-            t("每天", "Daily"),
-            t("接入", "Connected"),
+            t("每天定时", "Daily"),
+            t("设备接入", "Connected"),
             t("持续低功率", "Low draw"),
             t("协议变化", "Protocol change"),
         ]
@@ -573,31 +1030,33 @@ impl Console {
                 .selected(e.trigger == i),
             );
         }
-        content = content.child(kind);
-        if e.trigger == 0 {
-            content = content.child(
-                row()
-                    .child(hint(cx, t("本地时间 HH:MM", "Local time HH:MM")))
-                    .child(
-                        div()
-                            .w(px(104.))
-                            .child(Input::new(&e.time).small().id("rule-time")),
-                    ),
-            );
+
+        let trigger_param = if e.trigger == 0 {
+            row()
+                .child(hint(p, t("本地时间 HH:MM", "Local time HH:MM")))
+                .child(
+                    div()
+                        .w(px(110.))
+                        .child(Input::new(&e.time).small().id("rule-time")),
+                )
         } else {
-            let mut ports = row();
-            for p in &f.ports {
-                let n = p.index;
+            let mut ports = row().child(hint(p, t("监听端口", "Target port")));
+            for spec in &f.ports {
+                let n = spec.index;
                 ports = ports.child(
-                    btn(cx, ("rule-port", n), p.name.clone(), move |this, _, _| {
-                        this.editor.port = n
-                    })
+                    btn(
+                        cx,
+                        ("rule-port", n),
+                        spec.name.clone(),
+                        move |this, _, _| this.editor.port = n,
+                    )
                     .selected(e.port == n),
                 );
             }
-            content = content.child(ports);
-        }
-        let mut actions = row().child(
+            ports
+        };
+
+        let mut action_picks = row().child(
             btn(
                 cx,
                 "alert-only",
@@ -608,7 +1067,7 @@ impl Console {
         );
         for (i, s) in all.iter().enumerate() {
             let scene = s.clone();
-            actions = actions.child(
+            action_picks = action_picks.child(
                 btn(cx, ("rule-scene", i), s.name.clone(), move |this, _, _| {
                     this.editor.selected = Some(scene.clone())
                 })
@@ -616,19 +1075,52 @@ impl Console {
                 .disabled(s.validate(f, &l.tools).is_err()),
             );
         }
-        content = content
-            .child(heading(t("触发后", "When triggered")))
-            .child(actions);
-        if let Some(s) = &e.selected {
-            content = content.child(hint(cx, s.summary(f, en)));
-        }
-        content.child(
+
+        let mut builder = card(p)
+            .p(px(16.))
+            .gap(px(12.))
+            .child(section_header(
+                p,
+                if e.editing.is_some() {
+                    IconName::Pencil
+                } else {
+                    IconName::Plus
+                },
+                if e.editing.is_some() {
+                    t("编辑规则", "Edit rule")
+                } else {
+                    t("新建自动化规则", "New automation rule")
+                },
+                None,
+            ))
+            .child(
+                well(p)
+                    .v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(heading(p, t("1. 触发条件", "1. When triggered")))
+                    .child(kind)
+                    .child(trigger_param),
+            )
+            .child(
+                well(p)
+                    .v_flex()
+                    .p(px(12.))
+                    .gap(px(8.))
+                    .child(heading(p, t("2. 执行动作", "2. Then")))
+                    .child(action_picks)
+                    .when_some(e.selected.as_ref(), |this, s| {
+                        this.child(step_pipeline(p, &s.steps, f, en))
+                    }),
+            );
+
+        builder = builder.child(
             row()
                 .child(
                     btn(
                         cx,
                         "save-rule",
-                        t("保存并开启提醒", "Save and enable alerts"),
+                        t("保存并开启提醒", "Save & enable alerts"),
                         |this, _, cx| {
                             let e = &this.editor;
                             let trigger = match e.trigger {
@@ -663,6 +1155,8 @@ impl Console {
                         |this, _, _| this.editor.editing = None,
                     ))
                 }),
-        )
+        );
+
+        content.child(builder)
     }
 }

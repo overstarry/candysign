@@ -17,7 +17,10 @@ fn console_review_and_cancel_en(cx: &mut TestAppContext) {
 }
 
 fn console_review_and_cancel(cx: &mut TestAppContext, english: bool) {
-    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::design::install_theme(cx);
+    });
     let state = cx.new(|_| {
         let mut d = Desktop::new(None, true, false);
         d.language = Some(english);
