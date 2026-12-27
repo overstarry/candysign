@@ -17,7 +17,7 @@ cargo run --locked -- --help
 ```
 
 - macOS 需要 Xcode 和 SDK。执行 `bash ../scripts/build-macos.sh` 打包本机架构的应用，检查 Info.plist、签名和命令行入口。
-- Windows 使用 MSVC Rust 工具链和 Visual Studio C++ Build Tools。
+- Windows 使用 MSVC Rust 工具链和 Visual Studio C++ Build Tools。执行 `powershell ../scripts/build-windows.ps1` 生成 x64 MSI、便携 ZIP、SHA-256 校验文件和签名清单；MSI 另需 `cargo-wix` 与 WiX Toolset v3.11，`-SkipMsi` 可跳过安装器。二进制嵌入图标、版本信息、每监视器 DPI 清单和 `asInvoker` 权限声明。MSI 使用固定 UpgradeCode 执行当前用户范围内的自动升级，卸载保留用户数据、历史库、设备档案和凭据。发布构建默认要求签名，测试时可显式传入 `-SkipSigning`；正式产物必须使用可信 CA 证书和时间戳，避免 SmartScreen 提示发布者未知。
 - Linux 需要图形会话、GPU/Vulkan 驱动和 Secret Service。托盘使用 StatusNotifierItem，在没有托盘宿主的环境可加 `--no-tray`。Linux 默认关闭最后一个窗口即退出。Ubuntu 24.04 可安装以下构建依赖。
 
 ```sh

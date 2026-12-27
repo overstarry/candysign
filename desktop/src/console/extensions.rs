@@ -249,8 +249,8 @@ impl Console {
                 t("桌面悬浮组件与系统快捷指令", "Floating HUD & system shortcuts"),
                 Some(
                     t(
-                        "在快捷指令的“运行 Shell 脚本”中粘贴命令。只读本机最后一份采样，超过 75 秒不返回单独瓦数。",
-                        "Paste into Shortcuts 'Run Shell Script'. Reads last local sample; power-only output expires after 75s.",
+                        "在系统快捷指令中粘贴命令。只读本机最后一份采样，超过 75 秒不返回单独瓦数。",
+                        "Paste into a system shortcut. Reads last local sample; power-only output expires after 75s.",
                     )
                     .into(),
                 ),
@@ -268,7 +268,6 @@ impl Console {
                 ),
             );
 
-        #[cfg(unix)]
         if let Ok(path) = std::env::current_exe() {
             let mut copies = row();
             for (i, (arg, label)) in [
@@ -278,10 +277,11 @@ impl Console {
             .into_iter()
             .enumerate()
             {
-                let cmd = format!(
-                    "'{}' {arg}",
-                    path.to_string_lossy().replace('\'', "'\"'\"'")
-                );
+                let path = path.to_string_lossy();
+                #[cfg(unix)]
+                let cmd = format!("'{}' {arg}", path.replace('\'', "'\"'\"'"));
+                #[cfg(windows)]
+                let cmd = format!("& \"{path}\" {arg}");
                 copies = copies.child(
                     btn(cx, ("shortcut", i), label, move |this, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));

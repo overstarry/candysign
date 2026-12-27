@@ -2,7 +2,12 @@
 name = "candysign-desktop"
 version = "0.1.0"
 edition = "2024"
+authors = ["CandySign"]
+description = "CandySign charger desktop client"
 publish = false
+
+[package.metadata.wix]
+eula = false
 
 [dependencies]
 # The published Kit 0.13.0 still targets gpui-pre. Pin the native GPUI 0.3 migration.
@@ -38,3 +43,6 @@ keyring = { version = "3.6", features = ["sync-secret-service", "crypto-rust", "
 
 [features]
 ui-tests = ["gpui-kit/test-support"]
+
+[build-dependencies]
+embed-resource = "3"
