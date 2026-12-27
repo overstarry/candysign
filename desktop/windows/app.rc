@@ -1,0 +1,32 @@
+#pragma code_page(65001)
+#ifndef RT_VERSION
+#define RT_VERSION 16
+#endif
+1 VERSIONINFO
+ FILEVERSION MAJOR,MINOR,PATCH,0
+ PRODUCTVERSION MAJOR,MINOR,PATCH,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "080404b0"
+  BEGIN
+   VALUE "CompanyName", "CandySign\0"
+   VALUE "FileDescription", "CandySign Desktop\0"
+   VALUE "FileVersion", VERSION "\0"
+   VALUE "InternalName", "CandySign\0"
+   VALUE "OriginalFilename", "CandySign.exe\0"
+   VALUE "ProductName", "CandySign Desktop\0"
+   VALUE "ProductVersion", VERSION "\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x804, 1200
+ END
+END
+MAINICON ICON "../Resources/AppIcon-v1.ico"

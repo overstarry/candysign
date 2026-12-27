@@ -52,4 +52,16 @@ macOS 使用 `⌘R` 刷新、`⌘,` 打开控制中心、`⌘Q` 退出。Windows
 
 安装包含 SDK 的 Xcode 后执行 `bash scripts/build-macos.sh`，生成 `dist/CandySign Desktop.app`。已有同名应用时会另加时间戳。脚本使用本地临时签名，未做公证或发布。图标源文件和提示词保留在 [Resources](Resources/)。
 
+## Windows 本地打包
+
+安装 MSVC Rust 工具链和 Visual Studio C++ Build Tools 后执行 `powershell scripts/build-windows.ps1`，生成 `dist/CandySign-<版本>-x64.msi`、便携 ZIP 及 SHA-256 文件。MSI 构建还需要 `cargo install cargo-wix --locked` 和 WiX Toolset v3.11；只需便携包时传入 `-SkipMsi`。
+
+Windows 发布签名、CI Secret、SmartScreen 信任与发布资产检查见 [发布手册](RELEASE.md)。
+
+MSI 为当前用户安装到 `%LOCALAPPDATA%\Programs\CandySign Desktop`，无需管理员权限，并创建开始菜单及卸载入口、添加用户 PATH。直接运行新版 MSI 会卸载旧版程序文件后升级；卸载只删除安装文件、快捷方式和 PATH 项，保留应用数据、历史库、设备档案及系统凭据。
+
+发布脚本会使用 SHA-256 摘要和时间戳签名二进制与 MSI。本机证书可用 `powershell scripts/build-windows.ps1 -CertificatePath <pfx> -CertificatePassword <密码>`；部署到证书存储时可用 `-CertificateSubject "CandySign"`。CI 在 `WINDOWS_PFX_BASE64` 和 `WINDOWS_PFX_PASSWORD` 就绪时签名，否则必须显式传入 `-SkipSigning` 才能发布。签名记录写入 `dist/windows-signing-manifest.json`，发布前可用 `signtool verify /pa /all <文件>` 确认证书与时间戳有效。
+
+未签名或声誉积累不足的安装包，Windows SmartScreen 可能提示发布者未知。应使用公开可信 CA 的代码签名证书并始终带 RFC 3161 时间戳；签署每个正式二进制和 MSI，不重复签署已签文件。证书私钥只保存于 CI Secret、硬件令牌或托管签名服务，不提交或放入产物。EV/OV 证书可立即或更快获得 SmartScreen 信任；OV 通常仍需安装量和下载后声誉积累。首次发布可暂存未签名版本供测试，但不能当作正式下载入口。
+
 当前本地验证平台为 Apple Silicon macOS。Windows/Linux 的构建和实机行为仍需验证。[DESIGN.md](DESIGN.md) 与 [VALIDATION.md](VALIDATION.md) 保留的是旧 Swift 版记录。

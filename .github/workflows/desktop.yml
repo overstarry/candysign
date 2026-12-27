@@ -3,9 +3,9 @@ name: GPUI Desktop
 on:
   push:
     branches: [master]
-    paths: ["desktop/**", "rust-toolchain.toml", "scripts/build-macos.sh", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "rust-toolchain.toml", "scripts/**", "Resources/**", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["desktop/**", "rust-toolchain.toml", "scripts/build-macos.sh", ".github/workflows/desktop.yml"]
+    paths: ["desktop/**", "rust-toolchain.toml", "scripts/**", "Resources/**", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -45,3 +45,40 @@ jobs:
       - run: cargo build --locked
       - name: Check CLI without opening a window
         run: cargo run --locked -- --help
+      - name: Install Windows packaging tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cargo install cargo-wix --locked
+      - name: Build Windows packages
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          WINDOWS_PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          $parameters = @()
+          if ($env:WINDOWS_PFX_BASE64 -and $env:WINDOWS_PFX_PASSWORD) {
+            $certificate = Join-Path $env:RUNNER_TEMP "candysign-code-signing.pfx"
+            [System.IO.File]::WriteAllBytes($certificate, [System.Convert]::FromBase64String($env:WINDOWS_PFX_BASE64))
+            $parameters = @("-CertificatePath", $certificate, "-CertificatePassword", $env:WINDOWS_PFX_PASSWORD)
+          } else {
+            $parameters = @("-SkipSigning")
+          }
+          try {
+            ../scripts/build-windows.ps1 @parameters
+          } finally {
+            if ($env:WINDOWS_PFX_BASE64) {
+              Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "candysign-code-signing.pfx") -Force -ErrorAction SilentlyContinue
+            }
+          }
+      - name: Upload Windows packages
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: candysign-windows-x64
+          path: |
+            dist/CandySign-*-x64.zip
+            dist/CandySign-*-x64.msi
+            dist/CandySign-*-x64.*.sha256
+            dist/windows-signing-manifest.json
+          if-no-files-found: error
